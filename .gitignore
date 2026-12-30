@@ -11,3 +11,7 @@ dist/
 
 code_part_*.txt
 .a2a/out/
+
+# Python bytecode
+__pycache__/
+*.pyc

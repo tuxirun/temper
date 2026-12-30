@@ -176,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y tmux unzip python3-pil fonts-dejavu-core
+          sudo apt-get install -y tmux unzip python3-pil fonts-dejavu-core fonts-symbola
           # Iosevka Nerd Font, pinned - the terminal font the screenshots are rendered with
           tmp="$(mktemp -d)"
           curl -fsSL -o "$tmp/Iosevka.zip" \

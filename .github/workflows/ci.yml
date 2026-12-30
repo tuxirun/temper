@@ -40,6 +40,9 @@ jobs:
       - name: Tests
         run: sh scripts/test-safe.sh
 
+      - name: Screenshot sanitizer tests
+        run: python3 -m unittest scripts/screenshots/test_render_shots.py
+
   shellcheck:
     name: ShellCheck launcher
     runs-on: ubuntu-latest
@@ -57,6 +60,9 @@ jobs:
 
       - name: ShellCheck launcher & test harness
         run: shellcheck -s sh scripts/run.sh scripts/test-safe.sh
+
+      - name: ShellCheck screenshot scripts
+        run: shellcheck -s bash scripts/screenshots/capture.sh scripts/screenshots/generate.sh
 
   build:
     name: Static musl ${{ matrix.target }}

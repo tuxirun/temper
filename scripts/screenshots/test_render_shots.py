@@ -27,7 +27,7 @@ import render_shots as rs  # noqa: E402
 W = rs.W
 ROWS = rs.ROWS
 FG = rs.FG
-BG = (0x0f, 0x17, 0x2a)
+BG = rs.BG
 
 
 def to_rows(lines):
@@ -48,6 +48,17 @@ def blank_lines():
 def write(lines, y, x, text):
     line = lines[y]
     lines[y] = line[:x] + text[: W - x] + line[x + len(text):]
+
+
+def cells_with_indices(row):
+    indices = []
+    chars = []
+    for i, cell in enumerate(row):
+        if cell[0] == "":
+            continue
+        indices.append(i)
+        chars.append(cell[0])
+    return "".join(chars), indices
 
 
 def box_top(title, width):
@@ -77,6 +88,22 @@ def telemetry_line(v):
     segs = [p[:w].ljust(w) for p, w in zip(pieces, widths)]
     line = "│" + "│".join(segs) + "│"
     assert len(line) == W, len(line)
+    return line
+
+
+def telemetry_line_no_load(os_host):
+    """Telemetry row with 5 total `│` separators (Load omitted at 125 cols)."""
+    pieces = [
+        " CPU [█·····] 44%",
+        " RAM [██····] 820M/15.6G 5%",
+        " Disk [████·] 44.5/72.4G 62%",
+        f" ↓1 ↑1 {os_host}",
+    ]
+    widths = [17, 29, 29, 45]
+    segs = [p[:w].ljust(w) for p, w in zip(pieces, widths)]
+    line = "│" + "│".join(segs) + "│"
+    assert len(line) == W, len(line)
+    assert line.count("│") == 5, line.count("│")
     return line
 
 
@@ -252,12 +279,12 @@ class SanitizerTests(unittest.TestCase):
         rs.check(rows, "dashboard")
         text = joined(rows)
         self.assertIn("Fedora Linux 41", text)
-        self.assertIn("AMD EPYC 7B12 64-Core Processor", text)
+        self.assertIn("AMD EPYC 7B12 64-Core Processor  (4 cores)", text)
         self.assertIn("vps-01", text)
-        self.assertIn("Europe/Rome", text)
+        self.assertIn("Europe/Rome  |  NTP: synchronized", text)
         self.assertIn("3.0 GiB / 8.0 GiB", text)
-        self.assertIn("0.5 GiB / 4.0 GiB", text)
-        self.assertIn("44.5 GiB / 50.0 GiB", text)
+        self.assertIn("512 MiB / 4.0 GiB", text)
+        self.assertIn("18.4 GiB / 50.0 GiB", text)
         self.assertIn("ACTIVE (ufw, 4 rules)", text)
         self.assertIn("port 2222 │ key-only │ root: no", text)
         self.assertIn("SELinux", text)
@@ -266,7 +293,7 @@ class SanitizerTests(unittest.TestCase):
         self.assertIn("192.0.2.10", text)
         self.assertIn("Fedora 41 • vps-01", text)
         self.assertIn("3.0/8.0G", text)
-        self.assertIn("44.5/50.0G", text)
+        self.assertIn("18/50G", text)
         # Every meter's trailing percentage sits right next to `]`.
         for y in range(ROWS):
             s = rs.text_of(rows[y])
@@ -274,7 +301,7 @@ class SanitizerTests(unittest.TestCase):
                 self.assertTrue(m.group(0).startswith("] "))
         # The old host data is gone.
         for bad in ("Ubuntu 24", "fv-az", "Rocky Linux", "820M", "44.5/72.4G",
-                    "1.9 GiB / 15.6 GiB"):
+                    "1.9 GiB / 15.6 GiB", "44.5 GiB / 50.0 GiB"):
             self.assertNotIn(bad, text)
 
     def test_ubuntu_dashboard(self):
@@ -287,6 +314,17 @@ class SanitizerTests(unittest.TestCase):
         self.assertNotIn("9B14 96-Core Processor", text)
         # Unconfigured swap `--` was replaced, and its meter got a percentage.
         self.assertNotIn("Swap / ZRAM                 --", text)
+        # All 9 OS_LABELS are rendered consecutively with no blank gaps.
+        card = rs.find_card(rows, "OS & Hardware")
+        self.assertIsNotNone(card)
+        top, bottom, left, right = card
+        interior = [rs.text_of(rows[y])[left + 1:right].strip()
+                    for y in range(top + 1, bottom)]
+        first = next(i for i, line in enumerate(interior) if line)
+        for offset, label in enumerate(rs.OS_LABELS):
+            line = interior[first + offset]
+            self.assertTrue(line == label or line.startswith(label + " "),
+                            f"row {first + offset}: {line!r} not {label!r}")
 
     def test_rocky_dashboard(self):
         rows = build_dashboard(V_ROCKY)
@@ -316,6 +354,62 @@ class SanitizerTests(unittest.TestCase):
         self.assertIn("Enforcing (targeted)", status_line)
         self.assertNotIn("AppArmor", joined(rows))
 
+    def test_semantic_styles_and_meters_match_tui(self):
+        rows = build_dashboard(V_UBUNTU)
+        rs.sanitize_dashboard(rows)
+
+        # Firewall: BORDER leader, bold GREEN ACTIVE, muted suffix.
+        fw_y = next(y for y in range(ROWS) if "ACTIVE (ufw, 4 rules)" in rs.text_of(rows[y]))
+        fw = rows[fw_y]
+        fw_text = rs.text_of(rows[fw_y])
+        start = fw_text.index("ACTIVE")
+        for i, ch in enumerate("ACTIVE"):
+            cell = fw[start + i]
+            self.assertEqual(cell[0], ch)
+            self.assertEqual(cell[1], rs.GREEN)
+            self.assertTrue(cell[3])
+        suffix = " (ufw, 4 rules)"
+        for i, ch in enumerate(suffix):
+            cell = fw[start + len("ACTIVE") + i]
+            self.assertEqual(cell[0], ch)
+            self.assertEqual(cell[1], rs.MUTED)
+            self.assertFalse(cell[3])
+        leaders = [cell for cell in fw[25:start] if cell[0] == "─"]
+        self.assertTrue(leaders)
+        for cell in leaders:
+            self.assertEqual(cell[1], rs.BORDER)
+
+        # Primary IP is magenta IPv4.
+        ip_y = next(y for y in range(ROWS) if "192.0.2.10" in rs.text_of(rows[y]))
+        ip_text = rs.text_of(rows[ip_y])
+        ip_start = ip_text.index("192.0.2.10")
+        for i in range(len("192.0.2.10")):
+            self.assertEqual(rows[ip_y][ip_start + i][1], rs.IPV4)
+
+        # Resource meters: 1-cell left padding, colored fills.
+        card = rs.find_card(rows, "Resources")
+        self.assertIsNotNone(card)
+        left, right = card[2], card[3]
+        ram_y = next(y for y in range(ROWS) if "RAM  3.0 GiB / 8.0 GiB" in rs.text_of(rows[y]))
+        swap_y = next(y for y in range(ROWS)
+                      if "Swap / ZRAM  512 MiB / 4.0 GiB" in rs.text_of(rows[y]))
+        disk_y = next(y for y in range(ROWS) if "Disk /  18.4 GiB / 50.0 GiB" in rs.text_of(rows[y]))
+        for y, color in ((ram_y, rs.BLUE), (swap_y, rs.GREEN), (disk_y, rs.BLUE)):
+            meter = rows[y + 1]
+            self.assertEqual(meter[left + 1][0], " ")
+            self.assertEqual(meter[left + 2][0], "[")
+            filled = [cell for cell in meter[left + 2:right] if cell[0] == "█"]
+            self.assertTrue(filled)
+            for cell in filled:
+                self.assertEqual(cell[1], color)
+            # Titles are bold FG, left-aligned one cell inside the border.
+            title = rows[y]
+            label_pos = next(i for i in range(left + 1, right)
+                             if title[i][0] not in (" ", "│"))
+            self.assertEqual(title[left + 1][0], " ")
+            self.assertEqual(title[label_pos][1], FG)
+            self.assertTrue(title[label_pos][3])
+
     def test_ubuntu_setup(self):
         rows = build_setup(V_UBUNTU)
         rs.sanitize_setup(rows)
@@ -341,6 +435,33 @@ class SanitizerTests(unittest.TestCase):
         self.assertIn("Europe/Rome", rs.text_of(rows[9]))
         self.assertIn("vps-01", rs.text_of(rows[11]))
         self.assertIn("en_GB.UTF-8", rs.text_of(rows[12]))
+
+    def test_setup_leader_and_value_styles(self):
+        rows = build_setup(V_UBUNTU)
+        rs.sanitize_setup(rows)
+        tz_line = rs.text_of(rows[9])
+        start = tz_line.index("Europe/Rome")
+        for i in range(len("Europe/Rome")):
+            cell = rows[9][start + i]
+            self.assertEqual(cell[0], "Europe/Rome"[i])
+            self.assertEqual(cell[1], rs.FG)
+        leaders = [cell for cell in rows[9][start - 10:start] if cell[0] == "─"]
+        self.assertTrue(leaders)
+        for cell in leaders:
+            self.assertEqual(cell[1], rs.BORDER)
+        # Module checkmarks: GREEN checked, MUTED unchecked.
+        row4 = rs.text_of(rows[4])
+        row5 = rs.text_of(rows[5])
+        row12 = rs.text_of(rows[12])
+        m4 = re.search(r"\[([ ✓])\]", row4)
+        m5 = re.search(r"\[([ ✓])\]", row5)
+        m12 = re.search(r"\[([ ✓])\]", row12)
+        self.assertEqual(rows[4][m4.start() + 1][0], " ")
+        self.assertEqual(rows[4][m4.start() + 1][1], rs.MUTED)
+        self.assertEqual(rows[5][m5.start() + 1][0], "✓")
+        self.assertEqual(rows[5][m5.start() + 1][1], rs.GREEN)
+        self.assertEqual(rows[12][m12.start() + 1][0], " ")
+        self.assertEqual(rows[12][m12.start() + 1][1], rs.MUTED)
 
     def test_rocky_setup(self):
         rows = build_setup(V_ROCKY)
@@ -384,6 +505,32 @@ class SanitizerTests(unittest.TestCase):
         self.assertNotIn("runner", after)
         self.assertIn("user: root  ", after)
 
+    def test_header_any_leaked_username_is_normalized_to_bold_amber_root(self):
+        cases = [
+            ("│ ◆ temper v0.6.0-pre.22  SECURITY › SELinux        👤 ubuntu-ci  [i] About │",
+             "👤 ", "ubuntu-ci"),
+            ("│ temper  SYSTEM › Containers           user: alice  [i] About │",
+             "user: ", "alice"),
+        ]
+        for line_text, marker, username in cases:
+            lines = blank_lines()
+            write(lines, 1, 0, line_text)
+            rows = to_rows(lines)
+            before = rs.text_of(rows[1])
+            rs.sanitize_common(rows)
+            rs.check(rows, "dashboard")
+            after = rs.text_of(rows[1])
+            self.assertEqual(len(before), len(after))
+            self.assertNotIn(username, after)
+            self.assertIn(marker + "root", after)
+            text, indices = cells_with_indices(rows[1])
+            root_at = text.index(marker + "root") + len(marker)
+            for k, ch in enumerate("root"):
+                cell = rows[1][indices[root_at + k]]
+                self.assertEqual(cell[0], ch)
+                self.assertEqual(cell[1], rs.AMBER)
+                self.assertTrue(cell[3])
+
     def test_sanitize_common_finds_telemetry_dynamically(self):
         lines = blank_lines()
         write(lines, 27, 0, telemetry_line(V_UBUNTU))
@@ -393,7 +540,7 @@ class SanitizerTests(unittest.TestCase):
         line = rs.text_of(rows[27])
         self.assertIn("CPU [", line)
         self.assertIn("3.0/8.0G", line)
-        self.assertIn("44.5/50.0G", line)
+        self.assertIn("18/50G", line)
         self.assertIn("Fedora 41 • vps-01", line)
         self.assertNotIn("Ubuntu 24", line)
         self.assertNotIn("fv-az", line)
@@ -401,6 +548,23 @@ class SanitizerTests(unittest.TestCase):
         self.assertNotIn("44.5/72.4G", line)
         # Untouched neighboring rows stay blank.
         self.assertEqual(rs.text_of(rows[26]).strip(), "")
+
+    def test_telemetry_without_load_is_rebuilt_regardless_of_separator_count(self):
+        for os_host in ("Ubuntu 24.04 • runnervmee2he", "Ubuntu 26.04 • runnervmee2he"):
+            lines = blank_lines()
+            write(lines, 43, 0, telemetry_line_no_load(os_host))
+            rows = to_rows(lines)
+            rs.sanitize_common(rows)
+            rs.check(rows, "telemetry")
+            line = rs.text_of(rows[43])
+            self.assertEqual(len(line), W)
+            self.assertEqual(line[0], "│")
+            self.assertEqual(line[-1], "│")
+            self.assertIn("CPU [", line)
+            self.assertIn("Fedora 41 • vps-01", line)
+            self.assertNotIn("Ubuntu ", line)
+            self.assertNotIn("runnervmee2he", line)
+            self.assertNotIn("runnervm", line)
 
 
 if __name__ == "__main__":

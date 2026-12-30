@@ -142,7 +142,7 @@ def resolve_defaults(rows, width):
             if bg:
                 bgs[bg] += 1
     dfg = fgs.most_common(1)[0][0] if fgs else (0xe2, 0xe8, 0xf0)
-    dbg = bgs.most_common(1)[0][0] if bgs else (0x0f, 0x17, 0x2a)
+    dbg = bgs.most_common(1)[0][0] if bgs else (0x0b, 0x11, 0x1c)
     out = []
     for row in rows:
         cells = []

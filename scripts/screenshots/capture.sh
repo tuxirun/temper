@@ -36,6 +36,7 @@ printf '{"section":"%s"}\n' "$SECT" > "$CAP/state.json"
 cat > "$CAP/tmux.conf" <<'CONF'
 set -g default-terminal "tmux-256color"
 set -g terminal-overrides ",*:RGB"
+set -g status off
 CONF
 
 # Run the TUI as root: directly when we are root, otherwise via a user namespace.
