@@ -1,72 +1,65 @@
 # A2A STATE — Rolling Snapshot
 
-- Repo kind: legacy
-- Stack: rust
-- Canonical VERIFY: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && shellcheck -s sh scripts/run.sh scripts/test-safe.sh && sh scripts/test-safe.sh`
-- HEAD: `7ec7ed8` (`main`, synced with `origin/main`)
-- Version: `v0.6.0-pre.24`
+## Goal
 
-## Goal & Stack
+Maintain `temper`, a Linux VPS provisioning and administration TUI/CLI
+binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 
-`temper` is a focused Linux Server Configuration Manager & VPS Provisioner
-covering settings, security, networking, services, packages, storage and
-containers with real CRUD, safe guards, confirmation and audit.
+## Stack
 
-- Rust + Ratatui TUI + CLI.
-- Single static Linux musl binary (`amd64` & `arm64`).
-- Debian/Ubuntu (`apt`) and RHEL/Rocky/Alma/Fedora (`dnf`).
-- License: GNU AGPLv3 (`AGPL-3.0-or-later`).
-- Pre-1.0 `0.x` SemVer; `1.0.0` promotion is gated on explicit Product Owner
-  approval.
+- Rust TUI (`ratatui`, `crossterm`), static musl release builds.
+- Python 3 + Pillow + `tmux` headless screenshot pipeline
+  (`JetBrainsMono Nerd Font Mono`, `fonts-dejavu-core`, `fonts-symbola`).
+- GitHub Actions CI (`ci.yml`, `screenshots.yml`, `release.yml`), `shellcheck`.
 
 ## Active Key Decisions
 
-- `.a2a/RULES.md` is the canonical Zero-Ops workflow and permanent red-lines
-  contract; it takes precedence over any workflow detail elsewhere.
-- `AGENTS.md` governs architecture, UI/UX standards and roadmap.
-- `TEMPER_TARGET_USER` (legacy alias `TEMPER_ADMIN_USER`) scopes all
-  user-specific state, config and commands to the global target account.
-- `sh scripts/test-safe.sh` runs the suite with trapped-PATH isolation so unit
-  tests never execute live host commands.
-- TUI async work routes through `app::spawn_bg` (with a test-mode guard);
-  views never spawn subprocesses outside the `SystemDashboard` collector.
-- `a2a checkpoint` refreshes this file; `a2a s` starts a fresh Leader chat
-  from the rolling snapshot.
-- Routine local commits (Gitmoji Conventional Commits) may run autonomously
-  for audited pending work.
-- Explicit PO approval is required for remote push, tags, GitHub releases,
-  `1.0.0` promotion, architectural or breaking changes, destructive actions,
-  security/license changes and ambiguous trade-offs.
-
-## Current Baseline & Recent Changes
-
-Baseline: test isolation pass complete and pushed on `origin/main` (working
-tree clean). Recent commits (newest first):
-
-- `7ec7ed8` — track `.a2a/config` (`MAX_SIZE=250KB`).
-- `b5e1739` — compact `.a2a/STATE.md` to rolling post-isolation snapshot.
-- `0e6cf6a` — trapped-PATH test harness (`scripts/test-safe.sh`), TUI spawn
-  guards (`src/tui/mod.rs`, `src/tui/app.rs`) and remaining host leak fixes.
-- `aefb7db` — eliminate remaining live host subprocesses in dry-run and unit
-  tests.
-- `3b8ee14` — `secaudit` checks evaluated purely without spawning host
-  commands.
+- Headless screenshots run at `150x40` with `set -g status off`, two-pass
+  rendering (backgrounds then glyphs), dynamic `cw` from
+  `JetBrainsMonoNerdFontMono`, `BORDER`-colored leaders with semantic multi-span
+  colors, and `FORBIDDEN` CI identity scrubbing.
+- Preserve realistic non-default state indicators in `Setup` (`●1` dirty
+  markers, checkboxes) to showcase real TUI states.
+- `ci.yml` gates both `python3 -B -m unittest scripts/screenshots/test_render_shots.py`
+  and `shellcheck -s bash scripts/screenshots/capture.sh scripts/screenshots/generate.sh`.
+- Ignore `__pycache__/` and `*.pyc` in `.gitignore`; use
+  `git pull --ff-only origin main` to sync CI-pushed screenshots locally.
+- Keep `src/tui/` background spawns routed through `app::spawn_bg` /
+  `App::start_runner` and avoid direct `Command::new` in `src/tui/views/`
+  outside `system.rs`.
 
 ## Files in Play
 
-- `scripts/test-safe.sh`
-- `src/tui/app.rs`, `src/tui/mod.rs`
-- `src/secaudit.rs`
-- `src/sys/{mod.rs,pkg.rs,files.rs}`
-- `src/firewall.rs`, `src/sshcfg.rs`, `src/packages.rs`
-- `src/kernel.rs`, `src/mac.rs`, `src/vpn.rs`, `src/netcfg.rs`
-- `src/modules/{security,proxy,ssh}.rs`
-- `AGENTS.md`
-- `.a2a/{RULES.md,STATE.md,config}`
-- `.github/workflows/{ci.yml,release.yml}`
+`scripts/screenshots/{capture.sh,generate.sh,ansi.py,render.py,render_shots.py,test_render_shots.py}`,
+`.github/workflows/{ci.yml,release.yml,screenshots.yml}`, `.gitignore`,
+`docs/configuration.md`, `AGENTS.md`, `Cargo.toml`.
 
-## Open Issues & Next Steps
+## Current Baseline & Last 3-5 Changes
 
-- Monitor the `v0.6.0-pre.24` GitHub release workflow.
-- Continue post-`pre.24` work in a fresh Leader chat via `a2a s`.
-- Keep `1.0.0` promotion gated on explicit PO approval.
+- `Cargo.toml` version: `0.6.0-pre.24`.
+- Live `HEAD`: `cfb67a1` (`main`, synced with `origin/main`, working tree clean).
+- Latest tag: `v0.6.0-pre.24`.
+- Last 5 commits (`git log -n 5 --oneline`, verbatim):
+  - `cfb67a1 📸 docs(screenshots): refresh for manual [skip ci]`
+  - `2b0b618 🎨 fix(screenshots): two-pass renderer, JetBrains Mono metrics and 150x40 capture`
+  - `5acade9 📸 docs(screenshots): refresh for manual [skip ci]`
+  - `aa38daf 🐛 fix(screenshots): fix CI telemetry sanitization and upgrade HiDPI renderer`
+  - `1914e92 📝 chore(state): refresh .a2a/STATE.md rolling snapshot at 7ec7ed8`
+
+## Open Issues
+
+- `docs/configuration.md`: `Packages > Repos` still notes "read-only list"
+  despite full CRUD (`toggle_repo`, `add_repo`, `remove_repo`) in
+  `src/packages.rs`.
+- `AGENTS.md`: section-count drift (states "eleven active cohesive multi-view
+  sections" while listing 14).
+- Optional: add the reusable automated TUI screenshot guidelines into
+  `AGENTS.md`.
+
+## Next Steps
+
+- Start fresh Leader chat and run `a2a s`.
+- Confirm whether to run a doc/polish pass (`docs/configuration.md` +
+  `AGENTS.md` count and screenshot rules), cut `v0.6.0-pre.25`, or begin a
+  `v1.0.0` readiness audit (major gate requires explicit PO approval before
+  promoting to stable `1.0`).
