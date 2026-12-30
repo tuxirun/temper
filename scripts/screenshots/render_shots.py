@@ -19,8 +19,8 @@ import sys
 from ansi import parse, resolve_defaults
 from render import Renderer
 
-W = 125
-ROWS = 45
+W = 150
+ROWS = 40
 
 # fixed demo machine
 DEMO = {
@@ -30,7 +30,7 @@ DEMO = {
     "tz": "Europe/Rome",
     "cpu": "AMD EPYC 7B12 64-Core Processor",
     "cores": 4,
-    "arch": "x86_64",
+    "arch": "amd64 (x86_64)",
     "kernel": "6.11.4-201.fc41.x86_64",
     "ip": "192.0.2.10",
     "ram": "3.0 GiB / 8.0 GiB",
@@ -286,7 +286,7 @@ def sanitize_status_card(rows, card):
     width = right - left - 1
     specs = [
         (("Firewall",), "Firewall",
-         [("ACTIVE", GREEN, True), (" (ufw, 4 rules)", MUTED, False)]),
+         [("ACTIVE", GREEN, True), (" (firewalld, 6 rules)", MUTED, False)]),
         (("SSH",), "SSH",
          [("port 2222", BLUE, True), (" │ ", MUTED, False),
           ("key-only", GREEN, True), (" │ ", MUTED, False),
@@ -396,12 +396,18 @@ def build_telemetry_content(width, bg):
     return cells[:width]
 
 
+_UPDATE_PILL_RE = re.compile(r"\[[↑^] v[^\]]*\]")
+_USER_BADGE_RE = re.compile(r"(👤 |user: )(\S+)")
+
+
 def sanitize_header(rows):
     """Normalize any leaked sudo user in the header Target User badge to root.
 
     The TUI runs under `sudo`, so an unsanitized environment can render
-    `👤 runner`, `👤 ubuntu`, `user: alice`, ... in the top bar. The badge is
-    rewritten to `root` in bold AMBER while preserving the row's exact width.
+    `👤 runner`, `👤 ubuntu`, `user: alice`, ... in the top bar. Any update pill
+    (`[↑ v0.7.0]` / ASCII `[^ v0.7.0]`) before the badge is stripped, and the
+    badge is right-aligned against the end of the username span as bold AMBER
+    `root`, preserving the row's exact width and the spacing before About.
     """
     for y in range(min(5, len(rows))):
         row = rows[y]
@@ -411,42 +417,71 @@ def sanitize_header(rows):
                 continue  # continuation cell of a wide glyph
             cells.append((idx, cell))
         text = "".join(cell[0] for _, cell in cells)
-        m = re.search(r"(👤 |user: )(\S+)", text)
+        m = _USER_BADGE_RE.search(text)
         if not m:
             continue
         badge_start = m.start(1)
-        user_start = m.start(2)
         user_end = m.end(2)
-        username = m.group(2)
-        replace_end = user_end
-        if len(username) < len("root"):
-            # Borrow trailing padding cells so `root` always fits without
-            # shifting anything else on the line.
-            extra = len("root") - len(username)
-            pos = user_end
-            while extra > 0 and pos < len(cells) and cells[pos][1][0] == " ":
-                replace_end += 1
-                pos += 1
-                extra -= 1
-        for pos in range(badge_start, replace_end):
+        # Strip any update pill sitting before the user badge.
+        pill = None
+        for pm in _UPDATE_PILL_RE.finditer(text, 0, badge_start):
+            pill = pm
+        if pill is not None:
+            for pos in range(pill.start(), pill.end()):
+                col, cell = cells[pos]
+                row[col] = (" ", cell[1], cell[2], False)
+        badge = m.group(1) + "root"
+        end = user_end
+        # Borrow trailing padding cells when the username (or marker, for
+        # `user: `) is shorter than the replacement badge so root always fits.
+        extra = len(badge) - (end - badge_start)
+        pos = end
+        while extra > 0 and pos < len(cells) and cells[pos][1][0] == " ":
+            end += 1
+            pos += 1
+            extra -= 1
+        start = max(badge_start, end - len(badge))
+        for pos in range(badge_start, end):
             col, cell = cells[pos]
-            if pos < user_start:
-                row[col] = (cell[0], AMBER, cell[2], True)
+            if pos < start:
+                row[col] = (" ", cell[1], cell[2], False)
             else:
-                k = pos - user_start
-                ch = "root"[k] if k < len("root") else " "
+                k = pos - start
+                ch = badge[k] if k < len(badge) else " "
                 row[col] = (ch, AMBER, cell[2], True)
         break
+
+
+def sanitize_sidebar_mac_label(rows):
+    """Normalize an `AppArmor` sidebar label to the same-width `SELinux `.
+
+    CI runs on Ubuntu hosts where the MAC section is `AppArmor`; the demo
+    machine is Fedora with SELinux, so the sidebar label matches it exactly
+    without changing the cell count or styling.
+    """
+    for row in rows:
+        cells = [(idx, cell) for idx, cell in enumerate(row) if cell[0] != ""]
+        text = "".join(cell[0] for _, cell in cells)
+        start = 0
+        while True:
+            idx = text.find("AppArmor", start)
+            if idx < 0:
+                break
+            for k, ch in enumerate("SELinux "):
+                col, cell = cells[idx + k]
+                row[col] = (ch, cell[1], cell[2], cell[3])
+            start = idx + len("AppArmor")
 
 
 def sanitize_common(rows):
     """Rules shared by every screen (header badge and telemetry strip).
 
     The telemetry strip is rebuilt from scratch between its outer borders, so
-    a missing `Load` segment (common at 125 cols) or any other live host layout
-    can never leak private data or break the layout.
+    a missing `Load` segment or any other live host layout can never leak
+    private data or break the layout.
     """
     sanitize_header(rows)
+    sanitize_sidebar_mac_label(rows)
     y = find_telemetry_row(rows)
     if y is None:
         return

@@ -3,8 +3,9 @@
 
 The tests build synthetic dashboard/setup captures that mimic the CI
 ubuntu-latest and Fedora/RHEL hosts, so the sanitizer is verified without a
-live TUI, Pillow, or the Iosevka font.
+live TUI, Pillow, or the JetBrains Mono font.
 """
+import importlib.util
 import os
 import re
 import sys
@@ -16,7 +17,8 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 # render_shots imports Renderer from render.py; render.py needs Pillow and the
-# Iosevka font at import time. Stub it so these sanitizer tests are pure-python.
+# JetBrains Mono font at import time. Stub it so these sanitizer tests are
+# pure-python; the two-pass renderer test loads the real module separately.
 if "render" not in sys.modules:
     stub = types.ModuleType("render")
     stub.Renderer = object
@@ -84,7 +86,7 @@ def telemetry_line(v):
         f" Load {v['load0']}",
         f" ↓1 ↑1 {v['os_host']}",
     ]
-    widths = [17, 29, 29, 11, 33]
+    widths = [17, 29, 29, 11, W - 6 - (17 + 29 + 29 + 11)]
     segs = [p[:w].ljust(w) for p, w in zip(pieces, widths)]
     line = "│" + "│".join(segs) + "│"
     assert len(line) == W, len(line)
@@ -92,14 +94,14 @@ def telemetry_line(v):
 
 
 def telemetry_line_no_load(os_host):
-    """Telemetry row with 5 total `│` separators (Load omitted at 125 cols)."""
+    """Telemetry row with 5 total `│` separators (Load omitted)."""
     pieces = [
         " CPU [█·····] 44%",
         " RAM [██····] 820M/15.6G 5%",
         " Disk [████·] 44.5/72.4G 62%",
         f" ↓1 ↑1 {os_host}",
     ]
-    widths = [17, 29, 29, 45]
+    widths = [17, 29, 29, W - 5 - (17 + 29 + 29)]
     segs = [p[:w].ljust(w) for p, w in zip(pieces, widths)]
     line = "│" + "│".join(segs) + "│"
     assert len(line) == W, len(line)
@@ -180,7 +182,7 @@ V_ROCKY = {
 }
 
 
-def res_row(label, value, width=49):
+def res_row(label, value, width=61):
     inner = width - 2
     body = f" {label}"
     gap = max(1, inner - len(body) - len(value) - 1)
@@ -189,8 +191,8 @@ def res_row(label, value, width=49):
 
 def build_dashboard(v):
     lines = blank_lines()
-    write(lines, 3, 25, box_top("OS & Hardware", 50))
-    write(lines, 3, 76, box_top("Resources", 49))
+    write(lines, 3, 25, box_top("OS & Hardware", 62))
+    write(lines, 3, 88, box_top("Resources", 61))
     os_rows = [
         f" Distro ──────── {v['os_line1']}",
         f" {v['os_line2']}",
@@ -205,25 +207,25 @@ def build_dashboard(v):
         f" Timezone ───────────────── {v['tz']}",
     ]
     for i, content in enumerate(os_rows):
-        write(lines, 4 + i, 25, card_row(50, content))
+        write(lines, 4 + i, 25, card_row(62, content))
 
     resources = [
         res_row("RAM", v["ram"]),
-        card_row(49, " [" + "█" * 6 + "·" * 18 + f"] {v['ram_pct']}%"),
-        card_row(49, " "),
+        card_row(61, " [" + "█" * 6 + "·" * 18 + f"] {v['ram_pct']}%"),
+        card_row(61, " "),
         res_row("Swap / ZRAM", v["swap"]),
-        card_row(49, " [" + "·" * 24 + "] --"),
-        card_row(49, " "),
+        card_row(61, " [" + "·" * 24 + "] --"),
+        card_row(61, " "),
         res_row("Disk /", v["disk"]),
-        card_row(49, " [" + "█" * 10 + "·" * 14 + f"] {v['disk_pct']}%"),
+        card_row(61, " [" + "█" * 10 + "·" * 14 + f"] {v['disk_pct']}%"),
     ]
     for i, content in enumerate(resources):
-        write(lines, 4 + i, 76, content)
+        write(lines, 4 + i, 88, content)
 
-    write(lines, 32, 25, box_bottom(50))
-    write(lines, 32, 76, box_bottom(49))
+    write(lines, 16, 25, box_bottom(62))
+    write(lines, 16, 88, box_bottom(61))
 
-    write(lines, 33, 25, box_top("Server Status", 100))
+    write(lines, 18, 25, box_top("Server Status", 124))
     status_rows = [
         f" Firewall ─────────────────────────────────────────────────────── {v['firewall']}",
         f" SSH ──────────────────────────────────────────────────── {v['ssh']}",
@@ -234,14 +236,14 @@ def build_dashboard(v):
         f" Primary IP ─────────────────────────────────────────────────────── {v['ip']}",
     ]
     for i, content in enumerate(status_rows):
-        write(lines, 34 + i, 25, card_row(100, content))
-    write(lines, 41, 25, box_bottom(100))
-    write(lines, 43, 0, telemetry_line(v))
+        write(lines, 19 + i, 25, card_row(124, content))
+    write(lines, 26, 25, box_bottom(124))
+    write(lines, 34, 0, telemetry_line(v))
     return to_rows(lines)
 
 
 def settings_row(label, value):
-    inner = 71 - 2
+    inner = 92 - 2
     prefix = f" ├─ {label} "
     if value:
         fill = max(1, inner - len(prefix) - len(value) - 1)
@@ -253,20 +255,20 @@ def settings_row(label, value):
 
 def build_setup(v):
     lines = blank_lines()
-    write(lines, 3, 25, box_top("Modules (7/9)", 26))
+    write(lines, 3, 25, box_top("Modules (7/9)", 28))
     items = ["proxy", "system", "packages", "memory", "tuned",
              "systemd", "ssh", "security", "containers"]
     for i, (item, mark) in enumerate(zip(items, v["checks"])):
-        write(lines, 4 + i, 25, card_row(26, f" [{mark}] {item}"))
-    write(lines, 39, 25, card_row(26, " [a] All [n] None"))
-    write(lines, 40, 25, box_bottom(26))
+        write(lines, 4 + i, 25, card_row(28, f" [{mark}] {item}"))
+    write(lines, 17, 25, card_row(28, " [a] All [n] None"))
+    write(lines, 18, 25, box_bottom(28))
 
-    write(lines, 3, 54, box_top("System settings", 71))
-    write(lines, 9, 54, card_row(71, settings_row("Timezone", v["settings_tz"])))
-    write(lines, 11, 54, card_row(71, settings_row("Hostname", v["settings_host"])))
-    write(lines, 12, 54, card_row(71, settings_row("Locale", v["settings_locale"])))
-    write(lines, 40, 54, box_bottom(71))
-    write(lines, 43, 0, telemetry_line(v))
+    write(lines, 3, 56, box_top("System settings", 92))
+    write(lines, 9, 56, card_row(92, settings_row("Timezone", v["settings_tz"])))
+    write(lines, 11, 56, card_row(92, settings_row("Hostname", v["settings_host"])))
+    write(lines, 12, 56, card_row(92, settings_row("Locale", v["settings_locale"])))
+    write(lines, 18, 56, box_bottom(92))
+    write(lines, 30, 0, telemetry_line(v))
     return to_rows(lines)
 
 
@@ -279,13 +281,15 @@ class SanitizerTests(unittest.TestCase):
         rs.check(rows, "dashboard")
         text = joined(rows)
         self.assertIn("Fedora Linux 41", text)
+        self.assertIn("amd64 (x86_64)", text)
         self.assertIn("AMD EPYC 7B12 64-Core Processor  (4 cores)", text)
         self.assertIn("vps-01", text)
         self.assertIn("Europe/Rome  |  NTP: synchronized", text)
         self.assertIn("3.0 GiB / 8.0 GiB", text)
         self.assertIn("512 MiB / 4.0 GiB", text)
         self.assertIn("18.4 GiB / 50.0 GiB", text)
-        self.assertIn("ACTIVE (ufw, 4 rules)", text)
+        self.assertIn("ACTIVE (firewalld, 6 rules)", text)
+        self.assertNotIn("ACTIVE (ufw", text)
         self.assertIn("port 2222 │ key-only │ root: no", text)
         self.assertIn("SELinux", text)
         self.assertIn("Enforcing (targeted)", text)
@@ -359,7 +363,10 @@ class SanitizerTests(unittest.TestCase):
         rs.sanitize_dashboard(rows)
 
         # Firewall: BORDER leader, bold GREEN ACTIVE, muted suffix.
-        fw_y = next(y for y in range(ROWS) if "ACTIVE (ufw, 4 rules)" in rs.text_of(rows[y]))
+        fw_y = next(
+            y for y in range(ROWS)
+            if "ACTIVE (firewalld, 6 rules)" in rs.text_of(rows[y])
+        )
         fw = rows[fw_y]
         fw_text = rs.text_of(rows[fw_y])
         start = fw_text.index("ACTIVE")
@@ -368,7 +375,7 @@ class SanitizerTests(unittest.TestCase):
             self.assertEqual(cell[0], ch)
             self.assertEqual(cell[1], rs.GREEN)
             self.assertTrue(cell[3])
-        suffix = " (ufw, 4 rules)"
+        suffix = " (firewalld, 6 rules)"
         for i, ch in enumerate(suffix):
             cell = fw[start + len("ACTIVE") + i]
             self.assertEqual(cell[0], ch)
@@ -430,7 +437,7 @@ class SanitizerTests(unittest.TestCase):
 
         for y in (9, 11, 12):
             line = rs.text_of(rows[y])
-            self.assertEqual(line[124], "│")
+            self.assertEqual(line[147], "│")
             self.assertIn("─", line)
         self.assertIn("Europe/Rome", rs.text_of(rows[9]))
         self.assertIn("vps-01", rs.text_of(rows[11]))
@@ -479,7 +486,7 @@ class SanitizerTests(unittest.TestCase):
             marks += re.findall(r"\[([ ✓])\]", rs.text_of(rows[y]))
         self.assertEqual(marks, [" ", "✓", "✓", "✓", "✓", "✓", "✓", "✓", " "])
         # Empty Locale value still gets replaced, keeping the right border.
-        self.assertEqual(rs.text_of(rows[12])[124], "│")
+        self.assertEqual(rs.text_of(rows[12])[147], "│")
 
     def test_header_runner_badge_is_sanitized_preserving_width(self):
         lines = blank_lines()
@@ -491,8 +498,11 @@ class SanitizerTests(unittest.TestCase):
         after = rs.text_of(rows[1])
         self.assertEqual(len(before), len(after))
         self.assertNotIn("runner", after)
-        self.assertIn("👤 root  ", after)
-        self.assertIn("[i] About", after)
+        self.assertIn("👤 root  [i] About", after)
+        self.assertEqual(
+            after.index("👤 root") + len("👤 root"),
+            before.index("runner") + len("runner"),
+        )
 
         lines = blank_lines()
         write(lines, 1, 0, "│ temper  SYSTEM › Containers           user: runner  [i] About │")
@@ -503,7 +513,38 @@ class SanitizerTests(unittest.TestCase):
         after = rs.text_of(rows[1])
         self.assertEqual(len(before), len(after))
         self.assertNotIn("runner", after)
-        self.assertIn("user: root  ", after)
+        self.assertIn("user: root  [i] About", after)
+        self.assertEqual(
+            after.index("user: root") + len("user: root"),
+            before.index("runner") + len("runner"),
+        )
+
+    def test_header_strips_update_pill_before_right_aligned_root(self):
+        cases = [
+            ("[↑ v0.7.0]", "👤 "),
+            ("[^ v0.7.0]", "user: "),
+        ]
+        for pill, marker in cases:
+            lines = blank_lines()
+            write(
+                lines, 1, 0,
+                f"│ ◆ temper v0.6.0-pre.22  SECURITY › SELinux   {pill} {marker}runner  [i] About │",
+            )
+            rows = to_rows(lines)
+            before = rs.text_of(rows[1])
+            rs.sanitize_common(rows)
+            rs.check(rows, "dashboard")
+            after = rs.text_of(rows[1])
+            self.assertEqual(len(before), len(after))
+            self.assertNotIn(pill, after)
+            self.assertNotIn("[↑", after)
+            self.assertNotIn("[^", after)
+            self.assertNotIn("runner", after)
+            self.assertIn(marker + "root  [i] About", after)
+            self.assertEqual(
+                after.index(marker + "root") + len(marker + "root"),
+                before.index("runner") + len("runner"),
+            )
 
     def test_header_any_leaked_username_is_normalized_to_bold_amber_root(self):
         cases = [
@@ -552,11 +593,11 @@ class SanitizerTests(unittest.TestCase):
     def test_telemetry_without_load_is_rebuilt_regardless_of_separator_count(self):
         for os_host in ("Ubuntu 24.04 • runnervmee2he", "Ubuntu 26.04 • runnervmee2he"):
             lines = blank_lines()
-            write(lines, 43, 0, telemetry_line_no_load(os_host))
+            write(lines, 34, 0, telemetry_line_no_load(os_host))
             rows = to_rows(lines)
             rs.sanitize_common(rows)
             rs.check(rows, "telemetry")
-            line = rs.text_of(rows[43])
+            line = rs.text_of(rows[34])
             self.assertEqual(len(line), W)
             self.assertEqual(line[0], "│")
             self.assertEqual(line[-1], "│")
@@ -565,6 +606,60 @@ class SanitizerTests(unittest.TestCase):
             self.assertNotIn("Ubuntu ", line)
             self.assertNotIn("runnervmee2he", line)
             self.assertNotIn("runnervm", line)
+
+    def test_sanitize_common_normalizes_apparmor_sidebar_label(self):
+        lines = blank_lines()
+        write(lines, 7, 0, "│   └─ AppArmor            │")
+        rows = to_rows(lines)
+        before = rs.text_of(rows[7])
+        idx = before.index("AppArmor")
+        for k in range(len("AppArmor")):
+            rows[7][idx + k] = (rows[7][idx + k][0], rs.GREEN, BG, True)
+        rs.sanitize_common(rows)
+        after = rs.text_of(rows[7])
+        self.assertEqual(len(before), len(after))
+        self.assertEqual(after[idx:idx + len("SELinux ")], "SELinux ")
+        self.assertNotIn("AppArmor", joined(rows))
+        for k in range(len("AppArmor")):
+            cell = rows[7][idx + k]
+            self.assertEqual(cell[1], rs.GREEN)
+            self.assertEqual(cell[2], BG)
+            self.assertTrue(cell[3])
+
+    def test_renderer_two_pass_background_does_not_overwrite_wide_glyph(self):
+        path = os.path.join(HERE, "render.py")
+        try:
+            spec = importlib.util.spec_from_file_location("temper_render", path)
+            rmod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(rmod)
+            renderer = rmod.Renderer()
+        except Exception as exc:  # Pillow or JetBrains Mono unavailable
+            self.skipTest(f"render.py unavailable: {exc}")
+        base_bg = (11, 17, 28)
+        select_bg = (37, 99, 235)
+        fg = (226, 232, 240)
+        rows = [[
+            ("👤", fg, base_bg, False),
+            ("", fg, select_bg, False),
+        ]]
+        img = renderer.draw(rows, base_bg, cols=2)
+        x0 = rmod.PAD_X + renderer.cw
+        y0 = rmod.PAD_Y
+        # The wide glyph drawn from column 0 spills into column 1; the
+        # SELECT_BG background of column 1 must be painted first so it never
+        # slices that glyph in half.
+        ink_found = any(
+            img.getpixel((xx, yy)) not in (select_bg, base_bg)
+            for yy in range(y0, y0 + renderer.ch)
+            for xx in range(x0, x0 + renderer.cw)
+        )
+        self.assertTrue(ink_found, "SELECT_BG cell overwrote the glyph from the previous cell")
+        bg_found = any(
+            img.getpixel((xx, yy)) == select_bg
+            for yy in range(y0, y0 + renderer.ch)
+            for xx in range(x0, x0 + renderer.cw)
+        )
+        self.assertTrue(bg_found, "SELECT_BG background missing in the second cell")
 
 
 if __name__ == "__main__":

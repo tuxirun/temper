@@ -177,14 +177,14 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y tmux unzip python3-pil fonts-dejavu-core fonts-symbola
-          # Iosevka Nerd Font, pinned - the terminal font the screenshots are rendered with
+          # JetBrainsMono Nerd Font, pinned - the terminal font the screenshots are rendered with
           tmp="$(mktemp -d)"
-          curl -fsSL -o "$tmp/Iosevka.zip" \
-            https://github.com/ryanoasis/nerd-fonts/releases/download/v3.3.0/Iosevka.zip
-          unzip -j "$tmp/Iosevka.zip" \
-            IosevkaNerdFontMono-Regular.ttf IosevkaNerdFontMono-Bold.ttf -d "$tmp/fonts"
-          sudo mkdir -p /usr/share/fonts/truetype/iosevka
-          sudo install -m 0644 "$tmp"/fonts/*.ttf /usr/share/fonts/truetype/iosevka/
+          curl -fsSL -o "$tmp/JetBrainsMono.zip" \
+            https://github.com/ryanoasis/nerd-fonts/releases/download/v3.3.0/JetBrainsMono.zip
+          unzip -j "$tmp/JetBrainsMono.zip" \
+            JetBrainsMonoNerdFontMono-Regular.ttf JetBrainsMonoNerdFontMono-Bold.ttf -d "$tmp/fonts"
+          sudo mkdir -p /usr/share/fonts/truetype/jetbrains-mono
+          sudo install -m 0644 "$tmp"/fonts/*.ttf /usr/share/fonts/truetype/jetbrains-mono/
 
       - name: Sanitizer tests
         run: python3 -m unittest scripts/screenshots/test_render_shots.py

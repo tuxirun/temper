@@ -4,7 +4,7 @@
 # usage: capture.sh <section-id> <out-file>
 #
 # The app is a full-screen TUI, so it needs a real terminal of a fixed size:
-# this runs it in a detached 125x45 tmux session on an isolated socket and
+# this runs it in a detached 150x40 tmux session on an isolated socket and
 # dumps the pane with colour escapes (tmux capture-pane -e). Works as root (CI)
 # or as a normal user through an unprivileged user namespace.
 set -euo pipefail
@@ -55,7 +55,7 @@ ROOT_Q="$(printf '%q' "$ROOT")"
 CMD="cd $ROOT_Q && ${PREFIX:+$PREFIX }env -u NO_COLOR TERM=tmux-256color COLORTERM=truecolor LANG=C.UTF-8 TEMPER_TARGET_USER=root TEMPER_AUTO_UPDATE_CHECK=0 TEMPER_UI_STATE_FILE=$STATE_Q $BIN_Q --no-state"
 
 tmux -L "$TMUX_SOCKET" -f "$CAP/tmux.conf" \
-  new-session -d -s "$SESSION" -x 125 -y 45 "$CMD"
+  new-session -d -s "$SESSION" -x 150 -y 40 "$CMD"
 
 pane="$(tmux -L "$TMUX_SOCKET" capture-pane -p -t "$SESSION" 2>/dev/null || true)"
 ready=""
@@ -83,8 +83,8 @@ for _ in $(seq 1 30); do
     fi
     # Force a full TUI repaint so startup stderr from sandboxed system calls
     # cannot leave the screen scrolled past the readiness markers.
-    tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 124 -y 45 2>/dev/null || true
-    tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 125 -y 45 2>/dev/null || true
+    tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 149 -y 40 2>/dev/null || true
+    tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 150 -y 40 2>/dev/null || true
   fi
   sleep 0.5
 done
@@ -100,11 +100,18 @@ if [ -z "$ready" ]; then
   exit 1
 fi
 
+if [ "$SECT" = "dashboard" ]; then
+  # Move focus from the sidebar to the dashboard cards so the capture shows
+  # the cyan focused borders and the resting sidebar highlight.
+  tmux -L "$TMUX_SOCKET" send-keys -t "$SESSION" Enter
+  sleep 0.3
+fi
+
 # Force a full repaint so stderr noise from unsupported system calls in the
 # sandbox never stays visible.
-tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 124 -y 45
+tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 149 -y 40
 sleep 0.5
-tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 125 -y 45
+tmux -L "$TMUX_SOCKET" resize-window -t "$SESSION" -x 150 -y 40
 sleep 1
 tmux -L "$TMUX_SOCKET" capture-pane -p -e -t "$SESSION" > "$OUT"
 echo "captured $SECT -> $OUT"
