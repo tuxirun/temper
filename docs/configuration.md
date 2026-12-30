@@ -588,7 +588,7 @@ service restarts; rootless overrides are surfaced with warnings/restarts.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `TEMPER_RELEASE_TAG` | `latest` | Release tag to download (for example `v2.0.0`). |
-| `TEMPER_REPO` | `MahdiAkrami01/temper` | GitHub repository that hosts release assets. |
+| `TEMPER_REPO` | `tuxirun/temper` | GitHub repository that hosts release assets. |
 
 ## Build from source
 

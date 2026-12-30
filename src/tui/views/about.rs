@@ -114,7 +114,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             ("License", "GNU AGPLv3 (AGPL-3.0-or-later)".to_string()),
             (
                 "Repository",
-                "https://github.com/MahdiAkrami01/temper".to_string(),
+                "https://github.com/tuxirun/temper".to_string(),
             ),
         ] {
             lines.extend(value_lines(label, &value, width));

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # temper launcher - fetch and run the latest static musl binary.
 set -eu
-repo="${TEMPER_REPO:-MahdiAkrami01/temper}"
+repo="${TEMPER_REPO:-tuxirun/temper}"
 tag="${TEMPER_RELEASE_TAG:-latest}"
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64 | Linux:amd64) asset="temper-linux-amd64" ;;

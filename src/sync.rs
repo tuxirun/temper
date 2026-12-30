@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const LAUNCHER_URL: &str =
-    "https://raw.githubusercontent.com/MahdiAkrami01/temper/main/scripts/run.sh";
+    "https://raw.githubusercontent.com/tuxirun/temper/main/scripts/run.sh";
 pub const SECRET_FIELDS: &[&str] = &["admin_password", "ssh_pubkey"];
 
 /// Fields that describe this run rather than the desired configuration.

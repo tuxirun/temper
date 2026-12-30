@@ -14,7 +14,7 @@ All contributors and coding agents MUST follow this file strictly across every p
   - Keep a prominent `> [!WARNING]` **Under heavy development (pre-1.0)** callout near the top until `v1.0.0`.
   - Quick Start shows ONLY the single `curl | sudo sh` launcher command (no manual `--install`, `--update`, `wget`, or giant CLI walls — put all CLI/fleet/build docs in `docs/configuration.md`).
   - Release badge MUST include `?include_prereleases&style=flat-square`.
-  - While pre-1.0, `README.md` launcher URL points to `https://raw.githubusercontent.com/MahdiAkrami01/temper/main/scripts/run.sh`.
+  - While pre-1.0, `README.md` launcher URL points to `https://raw.githubusercontent.com/tuxirun/temper/main/scripts/run.sh`.
 - **Commits:** Conventional Commits + Gitmoji, clean and human-crafted (no boilerplate AI spam).
 - **Global Target User Context:** Every current and future module/view MUST scope user settings to the global target account via `ctx.target_user()` / `ctx.target_home()` / `ctx.target_config_dir()`, write per-user files with `ctx.write_user_config_file()`, and run user commands through `ctx.run_as_target_user()` / `ctx.resolved_target_user` — NEVER ad-hoc `settings.admin_user` checks or `whoami`/`current_user()` fallbacks (including shell `whoami`). The target account resolves from the non-empty configured target user (including `root`), else the logged-in sudo user (`SUDO_USER` / `/proc` ancestry), else `/proc/self/loginuid`, else `root`; `TEMPER_TARGET_USER` is primary with legacy `TEMPER_ADMIN_USER` accepted as an alias.
 

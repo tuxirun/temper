@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const REPO: &str = "MahdiAkrami01/temper";
+pub const REPO: &str = "tuxirun/temper";
 
 /// Where the release binary is installed.
 pub const INSTALL_PATH: &str = "/usr/local/bin/temper";
@@ -688,11 +688,11 @@ bbbb  temper-linux-arm64
 <feed xmlns="http://www.w3.org/2005/Atom">
   <entry>
     <title>v0.6.0-pre.4</title>
-    <link rel="alternate" type="text/html" href="https://github.com/MahdiAkrami01/temper/releases/tag/v0.6.0-pre.4"/>
+    <link rel="alternate" type="text/html" href="https://github.com/tuxirun/temper/releases/tag/v0.6.0-pre.4"/>
   </entry>
   <entry>
     <title>v0.6.0-pre.3</title>
-    <link rel="alternate" type="text/html" href="https://github.com/MahdiAkrami01/temper/releases/tag/v0.6.0-pre.3"/>
+    <link rel="alternate" type="text/html" href="https://github.com/tuxirun/temper/releases/tag/v0.6.0-pre.3"/>
   </entry>
 </feed>"#;
         assert_eq!(extract_atom_tag(feed).as_deref(), Some("v0.6.0-pre.4"));

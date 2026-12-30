@@ -4,8 +4,8 @@
 
 **Set up, harden, and tune a fresh Linux VPS** (Debian & RedHat)
 
-[![Release](https://img.shields.io/github/v/release/MahdiAkrami01/temper?include_prereleases&style=flat-square)](https://github.com/MahdiAkrami01/temper/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/MahdiAkrami01/temper/ci.yml?branch=main&style=flat-square)](https://github.com/MahdiAkrami01/temper/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/tuxirun/temper?include_prereleases&style=flat-square)](https://github.com/tuxirun/temper/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/tuxirun/temper/ci.yml?branch=main&style=flat-square)](https://github.com/tuxirun/temper/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)](LICENSE)
 ![Linux](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-informational?style=flat-square)
 
@@ -21,7 +21,7 @@ temper prepares a fresh Linux server from one static binary and a single command
 ## 🚀 Quick start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MahdiAkrami01/temper/main/scripts/run.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/tuxirun/temper/main/scripts/run.sh | sudo sh
 ```
 
 Install, update, unattended fleet runs, presets and every CLI flag are documented in [docs/configuration.md](docs/configuration.md).

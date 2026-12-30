@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.85"
 license = "AGPL-3.0-or-later"
 description = "Set up, harden, and tune a fresh Linux VPS (Debian & RedHat)"
-repository = "https://github.com/MahdiAkrami01/temper"
+repository = "https://github.com/tuxirun/temper"
 readme = "README.md"
 
 [[bin]]
