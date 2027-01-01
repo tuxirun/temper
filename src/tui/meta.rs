@@ -1299,6 +1299,20 @@ pub const METAS: &[SettingMeta] = &[
         BOOL,
         "1/0",
     ),
+    with_dim_if(
+        m(
+            "aliases_enabled",
+            "TEMPER_ALIASES",
+            "packages",
+            "packages_aliases",
+            "Manage aliases",
+            "Choose built-in aliases and manage custom name=command entries.",
+            TEXT,
+            "Enter opens the transparent aliases editor",
+        ),
+        "install_aliases",
+        ONLY_ON,
+    ),
     m(
         "aliases_file",
         "TEMPER_ALIASES_FILE",
@@ -2318,6 +2332,9 @@ pub fn setting_is_dirty(current: &Settings, baseline: &Settings, key: &str) -> b
     {
         return true;
     }
+    if key == "aliases_enabled" && current.aliases_custom != baseline.aliases_custom {
+        return true;
+    }
     if let Some(meta) = setting_meta_by_key(key) {
         if matches!(meta.kind, SettingKind::Bool) {
             return is_truthy(cur) != is_truthy(base);
@@ -2338,8 +2355,13 @@ pub fn reset_setting(settings: &mut Settings, key: &str) -> bool {
         return false;
     };
     let def = default_value(meta);
-    let changed = settings.get(key) != def;
+    let mut changed = settings.get(key) != def;
     settings.set(key, def);
+    if key == "aliases_enabled" {
+        let default_custom = Settings::default().aliases_custom;
+        changed |= settings.aliases_custom != default_custom;
+        settings.aliases_custom = default_custom;
+    }
     changed
 }
 
@@ -2779,11 +2801,12 @@ mod tests {
     fn metadata_covers_every_setting() {
         // Parsed silently for backward compatibility with older configs and
         // presets; intentionally absent from the Setup tree.
-        const LEGACY_SILENT: [&str; 4] = [
+        const LEGACY_SILENT: [&str; 5] = [
             "install_lsd",
             "lsd_version",
             "lsd_config_path",
             "lsd_custom_config",
+            "aliases_custom",
         ];
         let defaults = Settings::default();
         for (env, field, _) in defaults.list_fields() {

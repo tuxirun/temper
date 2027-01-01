@@ -1500,6 +1500,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
         Overlay::Confirm(modal) => render_confirm(frame, area, app, modal),
         Overlay::SshGuard(modal) => render_ssh_guard(frame, area, app, modal),
         Overlay::Packages(modal) => render_packages(frame, area, app, modal),
+        Overlay::Aliases(modal) => render_aliases(frame, area, app, modal),
         Overlay::Checklist(modal) => render_checklist(frame, area, app, modal),
         Overlay::FirewallServices(modal) => render_firewall_services(frame, area, app, modal),
         Overlay::Commands(modal) => render_commands(frame, area, app, modal),
@@ -2968,6 +2969,292 @@ fn render_packages(
         )))
         .style(theme::panel())
         .wrap(Wrap { trim: false }),
+        hint,
+    );
+}
+
+fn render_aliases(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    modal: &crate::tui::app::AliasesModal,
+) {
+    fn row_lines(spans: Vec<Span<'static>>, width: usize, focused: bool) -> Vec<Line<'static>> {
+        wrap_styled_spans(spans, width.max(1))
+            .into_iter()
+            .map(|chunk| {
+                if focused {
+                    let text: String = chunk.iter().map(|span| span.content.as_ref()).collect();
+                    Line::from(Span::styled(pad_to_width(&text, width), theme::selected()))
+                } else {
+                    Line::from(chunk)
+                }
+            })
+            .collect()
+    }
+
+    let width = area
+        .width
+        .saturating_sub(6)
+        .clamp(area.width.min(58), area.width.min(108));
+    let base_visual_rows = 2 + crate::aliases::BUILTIN_ALIASES.len() * 2 + modal.custom.len() + 1;
+    let height = (base_visual_rows as u16 + 4)
+        .min(area.height.saturating_sub(2))
+        .max(12)
+        .min(area.height);
+    let modal_rect = centered_rect(area, width.min(area.width), height);
+    let inner = draw_modal_block(
+        frame,
+        modal_rect,
+        "Aliases — built-in & custom (TEMPER_ALIASES)",
+        app,
+    );
+    if inner.height < 2 {
+        return;
+    }
+    let body = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    let g = app.glyphs;
+    let build = |width: usize| -> Vec<(Option<usize>, Line<'static>)> {
+        let mut visual: Vec<(Option<usize>, Line<'static>)> = Vec::new();
+        visual.push((
+            None,
+            Line::from(Span::styled(
+                "Built-in aliases",
+                theme::accent().add_modifier(Modifier::BOLD),
+            )),
+        ));
+        for (idx, item) in crate::aliases::BUILTIN_ALIASES.iter().enumerate() {
+            let focused = idx == modal.cursor && modal.editing.is_none();
+            let on = modal.enabled.contains(item.id);
+            let mark = if on {
+                g.box_checked()
+            } else {
+                g.box_unchecked()
+            };
+            let first = vec![
+                Span::styled(
+                    format!("{} ", mark),
+                    if on { theme::ok() } else { theme::muted() },
+                ),
+                Span::styled(format!("{:<16} ", item.names), theme::accent()),
+                Span::styled(item.label.to_string(), theme::base()),
+            ];
+            for line in row_lines(first, width, focused) {
+                visual.push((Some(idx), line));
+            }
+            let preview = vec![Span::styled(
+                format!("    {}", item.preview),
+                theme::on_panel(theme::dim()),
+            )];
+            for line in row_lines(preview, width, focused) {
+                visual.push((Some(idx), line));
+            }
+        }
+        visual.push((
+            None,
+            Line::from(Span::styled(
+                "Custom aliases",
+                theme::accent().add_modifier(Modifier::BOLD),
+            )),
+        ));
+        let custom_offset = crate::aliases::BUILTIN_ALIASES.len();
+        for (custom_idx, (name, command)) in modal.custom.iter().enumerate() {
+            let row_idx = custom_offset + custom_idx;
+            let focused = row_idx == modal.cursor;
+            let editing_here = modal
+                .editing
+                .as_ref()
+                .and_then(|edit| edit.index)
+                .is_some_and(|idx| idx == custom_idx);
+            if editing_here {
+                let edit = modal.editing.as_ref().expect("editing row");
+                let prompt = "Edit name=command: ";
+                let mut spans = vec![Span::styled(prompt.to_string(), theme::accent())];
+                if let Some(line) = edit
+                    .input
+                    .visible_lines(width.saturating_sub(display_width(prompt)).max(4), false)
+                    .first()
+                {
+                    spans.push(Span::styled(line.before.clone(), theme::bold()));
+                    spans.push(Span::styled(
+                        line.cursor.clone(),
+                        Style::default()
+                            .fg(theme::BG)
+                            .bg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    spans.push(Span::styled(line.after.clone(), theme::bold()));
+                }
+                visual.push((Some(row_idx), Line::from(spans)));
+            } else {
+                let spans = vec![
+                    Span::styled(format!("{} ", g.bullet()), theme::muted()),
+                    Span::styled(name.clone(), theme::accent()),
+                    Span::styled(" = ".to_string(), theme::muted()),
+                    Span::styled(command.clone(), theme::base()),
+                ];
+                for line in row_lines(spans, width, focused && modal.editing.is_none()) {
+                    visual.push((Some(row_idx), line));
+                }
+            }
+        }
+        let add_idx = custom_offset + modal.custom.len();
+        let adding = modal
+            .editing
+            .as_ref()
+            .is_some_and(|edit| edit.index.is_none());
+        if adding {
+            let edit = modal.editing.as_ref().expect("adding row");
+            let prompt = "Add name=command: ";
+            let mut spans = vec![Span::styled(prompt.to_string(), theme::accent())];
+            if let Some(line) = edit
+                .input
+                .visible_lines(width.saturating_sub(display_width(prompt)).max(4), false)
+                .first()
+            {
+                spans.push(Span::styled(line.before.clone(), theme::bold()));
+                spans.push(Span::styled(
+                    line.cursor.clone(),
+                    Style::default()
+                        .fg(theme::BG)
+                        .bg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(line.after.clone(), theme::bold()));
+            }
+            visual.push((Some(add_idx), Line::from(spans)));
+        } else {
+            for line in row_lines(
+                vec![Span::styled(
+                    "+ Add custom alias...".to_string(),
+                    theme::accent(),
+                )],
+                width,
+                add_idx == modal.cursor,
+            ) {
+                visual.push((Some(add_idx), line));
+            }
+        }
+        if let Some(error) = modal.editing.as_ref().and_then(|edit| edit.error.as_ref()) {
+            let error_row = modal
+                .editing
+                .as_ref()
+                .and_then(|edit| edit.index)
+                .map(|idx| custom_offset + idx)
+                .unwrap_or(add_idx);
+            for line in wrap_text(&format!("Error: {}", error), width.max(1)) {
+                visual.push((
+                    Some(error_row),
+                    Line::from(Span::styled(line, theme::warn())),
+                ));
+            }
+        }
+        visual
+    };
+
+    let mut visual = build(body.width.max(1) as usize);
+    let visible = body.height as usize;
+    let (mut content_rect, mut track) = split_scrollbar(body, visual.len(), visible);
+    if track.is_some() {
+        visual = build(content_rect.width.max(1) as usize);
+        (content_rect, track) = split_scrollbar(body, visual.len(), visible);
+    }
+    let max_scroll = visual.len().saturating_sub(visible);
+    app.scroll_max.insert(ScrollArea::Modal, max_scroll);
+    app.scroll_max.insert(ScrollArea::PackageList, max_scroll);
+    let selected_positions: Vec<usize> = visual
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (row, _))| (*row == Some(modal.cursor)).then_some(idx))
+        .collect();
+    let first = selected_positions.first().copied().unwrap_or(0);
+    let last = selected_positions.last().copied().unwrap_or(first);
+    let mut offset = if last >= visible {
+        last + 1 - visible
+    } else {
+        0
+    };
+    if first < offset {
+        offset = first;
+    }
+    offset = offset.min(max_scroll);
+    let page: Vec<(Option<usize>, Line<'static>)> =
+        visual.into_iter().skip(offset).take(visible).collect();
+    app.hitmap.add_scroll(content_rect, ScrollArea::PackageList);
+    for (line_y, (row, _)) in page.iter().enumerate() {
+        let Some(row_idx) = *row else { continue };
+        app.hitmap.add(
+            Rect::new(
+                content_rect.x,
+                content_rect.y + line_y as u16,
+                content_rect.width,
+                1,
+            ),
+            if modal.is_add_row(row_idx) {
+                HitAction::PackageAddCustom
+            } else {
+                HitAction::PackageRow(row_idx)
+            },
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(on_panel_lines(
+            page.into_iter().map(|(_, line)| line).collect(),
+        ))
+        .style(theme::panel()),
+        content_rect,
+    );
+    if let Some(track) = track {
+        draw_panel_scrollbar(
+            frame,
+            track,
+            app.glyphs,
+            offset,
+            max_scroll + visible,
+            visible,
+        );
+    }
+    let hint_text = if modal.editing.is_some() {
+        "[Enter] Apply  [Esc] Cancel edit"
+    } else {
+        "[Space] Toggle  [a] Add  [e] Edit  [d] Delete  [Enter] Save  [Esc] Cancel"
+    };
+    let hint_keys: Vec<(&str, &str)> = if modal.editing.is_some() {
+        vec![("[Enter] Apply", "Enter"), ("[Esc] Cancel edit", "Esc")]
+    } else {
+        vec![
+            ("[Space] Toggle", "Space"),
+            ("[a] Add", "a"),
+            ("[e] Edit", "e"),
+            ("[d] Delete", "d"),
+            ("[Enter] Save", "Enter"),
+            ("[Esc] Cancel", "Esc"),
+        ]
+    };
+    register_hint_buttons(
+        app,
+        inner,
+        inner.height.saturating_sub(1) as usize,
+        hint_text,
+        &hint_keys,
+    );
+    let hint = Rect::new(
+        inner.x,
+        inner.y + inner.height.saturating_sub(1),
+        inner.width,
+        1,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            hint_text,
+            theme::on_panel(theme::dim()),
+        )))
+        .style(theme::panel()),
         hint,
     );
 }

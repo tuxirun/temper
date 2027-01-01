@@ -286,6 +286,23 @@ fn packages_summary_spans(app: &App) -> Vec<Span<'static>> {
     vec![Span::styled(text, style)]
 }
 
+fn aliases_summary_spans(app: &App) -> Vec<Span<'static>> {
+    let enabled = crate::aliases::parse_enabled(&app.settings.aliases_enabled);
+    let custom = crate::aliases::parse_custom_aliases(&app.settings.aliases_custom);
+    let total = crate::aliases::BUILTIN_ALIASES.len();
+    let builtins = if enabled.len() == total {
+        format!("{} built-in", total)
+    } else {
+        format!("{}/{} built-in", enabled.len(), total)
+    };
+    let text = if custom.is_empty() {
+        format!("{} — [Enter]", builtins)
+    } else {
+        format!("{}, {} custom — [Enter]", builtins, custom.len())
+    };
+    vec![Span::styled(text, fg(theme::ACCENT))]
+}
+
 fn tree_value_text(app: &App, meta: &SettingMeta) -> String {
     match meta.kind {
         SettingKind::Bool => {
@@ -455,6 +472,8 @@ fn tree_row_lines(app: &App, row: &TreeRow, width: usize, selected: bool) -> Vec
             label_spans.push(Span::styled(meta.label.to_string(), label_style));
             let value_spans = if meta.key == "packages" {
                 packages_summary_spans(app)
+            } else if meta.key == "aliases_enabled" {
+                aliases_summary_spans(app)
             } else {
                 semantic_spans(app, &tree_value_text(app, meta))
             };

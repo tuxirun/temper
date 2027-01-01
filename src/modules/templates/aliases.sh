@@ -16,12 +16,13 @@ if command -v lsd >/dev/null 2>&1; then
     if [ -r /etc/lsd/config.yaml ]; then
         alias ls='lsd --config-file /etc/lsd/config.yaml'
     else
-        alias ls='lsd'
+        alias ls='lsd --color=auto'
     fi
     alias l='ls -l'
     alias la='ls -la'
     alias lt='ls --tree'
 else
+    alias ls='ls --color=auto'
     alias l='ls -l'
     alias la='ls -la'
     alias lt='ls -ltr'
@@ -40,7 +41,7 @@ elif command -v dnf >/dev/null 2>&1; then
 fi
 
 if command -v curl >/dev/null 2>&1; then
-    alias ipp='curl ip-api.com -v'
+    alias ipp='curl -fsS https://ipinfo.io/ip'
 fi
 
 if command -v firewall-cmd >/dev/null 2>&1; then
@@ -57,9 +58,9 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 
 if command -v proxychains4 >/dev/null 2>&1; then
-    alias proxy="${_temper_sudo}proxychains4"
+    alias proxy='proxychains4'
 elif command -v proxychains >/dev/null 2>&1; then
-    alias proxy="${_temper_sudo}proxychains"
+    alias proxy='proxychains'
 fi
 
 unset _temper_sudo

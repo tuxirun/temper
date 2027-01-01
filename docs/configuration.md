@@ -153,6 +153,10 @@ Views:
   packages or `/proc`/`/sys` values that differ show an amber `drift` badge
   and an amber `Out of sync with host` banner, and `[D] Drift` (or `D`)
   selects only the out-of-sync modules so `A` can re-apply them.
+  In `Setup > packages`, `Manage aliases` opens a transparent editor with
+  built-in command previews and toggle checkboxes, plus add/edit/delete controls
+  for custom `name=command` aliases. The `ipp` built-in uses HTTPS via
+  `curl -fsS https://ipinfo.io/ip`.
 - `Host & Time`: hostname, timezone, locale (`/etc/locale.conf` `LANG`, written with
   `localectl set-locale` or atomically) and NTP. `Space`/`Enter` edits the
   highlighted field, `s` syncs the clock, `r` refreshes the cached values,
@@ -491,6 +495,8 @@ are never deleted automatically.
 | `TEMPER_LSD_CONFIG_PATH` | `/etc/lsd/config.yaml` | Legacy: optional additional config path; `/etc/lsd/config.yaml` remains canonical and the redundant `/etc/xdg/lsd/config.yaml` copy is no longer written. |
 | `TEMPER_INSTALL_ALIASES` | `1` | Deploy global aliases and zsh hook. |
 | `TEMPER_ALIASES_FILE` | `/etc/profile.d/aliases.sh` | Global aliases file. |
+| `TEMPER_ALIASES` | `sudo,ls,ports,update,ipp,firewall,proxy` | Enabled built-in alias group IDs, stored in catalog order. `Setup > packages > Manage aliases` edits these with toggle checkboxes and command previews; `ipp` runs `curl -fsS https://ipinfo.io/ip` over HTTPS. |
+| `TEMPER_ALIASES_CUSTOM` | *(empty)* | Newline-separated custom `name=command` aliases. Commands may contain spaces, quotes, `&&` and `;`; manage them alongside built-ins in the Setup aliases modal. |
 | `TEMPER_BASH_COMPLETION` | `1` | Install `bash-completion` and deploy tab-completion for the temper CLI (`/etc/profile.d/99-temper-completion.sh`). |
 
 ### Memory & ZRAM (module 4 / `memory`)

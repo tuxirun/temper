@@ -122,6 +122,8 @@ define_settings! {
     lsd_custom_config => "TEMPER_LSD_CUSTOM_CONFIG": "1",
     install_aliases => "TEMPER_INSTALL_ALIASES": "1",
     aliases_file => "TEMPER_ALIASES_FILE": "/etc/profile.d/aliases.sh",
+    aliases_enabled => "TEMPER_ALIASES": crate::aliases::default_enabled_csv(),
+    aliases_custom => "TEMPER_ALIASES_CUSTOM": "",
     bash_completion => "TEMPER_BASH_COMPLETION": "1",
 
     zram => "TEMPER_ZRAM": "1",
@@ -656,6 +658,8 @@ mod tests {
         "TEMPER_LSD_CUSTOM_CONFIG",
         "TEMPER_INSTALL_ALIASES",
         "TEMPER_ALIASES_FILE",
+        "TEMPER_ALIASES",
+        "TEMPER_ALIASES_CUSTOM",
         "TEMPER_BASH_COMPLETION",
         "TEMPER_ZRAM",
         "TEMPER_ZRAM_SIZE",

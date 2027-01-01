@@ -889,6 +889,144 @@ impl PackagesModal {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct AliasEditState {
+    pub input: TextInput,
+    pub index: Option<usize>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AliasesModal {
+    pub enabled: BTreeSet<String>,
+    pub custom: Vec<(String, String)>,
+    pub cursor: usize,
+    pub editing: Option<AliasEditState>,
+}
+
+impl AliasesModal {
+    pub fn open(settings: &Settings) -> Self {
+        Self {
+            enabled: crate::aliases::parse_enabled(&settings.aliases_enabled),
+            custom: crate::aliases::parse_custom_aliases(&settings.aliases_custom),
+            cursor: 0,
+            editing: None,
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        crate::aliases::BUILTIN_ALIASES.len() + self.custom.len() + 1
+    }
+
+    pub fn custom_index(&self, cursor: usize) -> Option<usize> {
+        cursor
+            .checked_sub(crate::aliases::BUILTIN_ALIASES.len())
+            .filter(|idx| *idx < self.custom.len())
+    }
+
+    pub fn is_add_row(&self, cursor: usize) -> bool {
+        cursor == crate::aliases::BUILTIN_ALIASES.len() + self.custom.len()
+    }
+
+    pub fn toggle_builtin(&mut self) {
+        if let Some(item) = crate::aliases::BUILTIN_ALIASES.get(self.cursor) {
+            if !self.enabled.remove(item.id) {
+                self.enabled.insert(item.id.to_string());
+            }
+        }
+    }
+
+    pub fn start_add(&mut self) {
+        self.cursor = crate::aliases::BUILTIN_ALIASES.len() + self.custom.len();
+        self.editing = Some(AliasEditState {
+            input: TextInput::new(""),
+            index: None,
+            error: None,
+        });
+    }
+
+    pub fn start_edit(&mut self) {
+        let Some(index) = self.custom_index(self.cursor) else {
+            return;
+        };
+        let (name, command) = &self.custom[index];
+        self.editing = Some(AliasEditState {
+            input: TextInput::new(format!("{}={}", name, command)),
+            index: Some(index),
+            error: None,
+        });
+    }
+
+    pub fn delete_selected_custom(&mut self) {
+        if let Some(index) = self.custom_index(self.cursor) {
+            self.custom.remove(index);
+            self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+        }
+    }
+
+    pub fn commit_edit(&mut self) {
+        let Some(raw) = self
+            .editing
+            .as_ref()
+            .map(|edit| edit.input.value().trim().to_string())
+        else {
+            return;
+        };
+        let parsed = raw.split_once('=').map(|(name, command)| {
+            let name = name.trim();
+            let command = command.trim();
+            crate::aliases::validate_alias_name(name)
+                .and_then(|()| crate::aliases::validate_alias_command(command))
+                .map(|()| (name.to_string(), command.to_string()))
+        });
+        let (name, command) = match parsed {
+            Some(Ok(pair)) => pair,
+            Some(Err(error)) => {
+                if let Some(edit) = self.editing.as_mut() {
+                    edit.error = Some(error);
+                }
+                return;
+            }
+            None => {
+                if let Some(edit) = self.editing.as_mut() {
+                    edit.error = Some("Expected name=command".into());
+                }
+                return;
+            }
+        };
+        let index = self.editing.as_ref().and_then(|edit| edit.index);
+        if self
+            .custom
+            .iter()
+            .enumerate()
+            .any(|(idx, (existing, _))| Some(idx) != index && existing == &name)
+        {
+            if let Some(edit) = self.editing.as_mut() {
+                edit.error = Some(format!("Custom alias '{}' already exists", name));
+            }
+            return;
+        }
+        if let Some(index) = index {
+            if let Some(entry) = self.custom.get_mut(index) {
+                *entry = (name, command);
+            }
+            self.cursor = crate::aliases::BUILTIN_ALIASES.len() + index;
+        } else {
+            self.custom.push((name, command));
+            self.cursor = crate::aliases::BUILTIN_ALIASES.len() + self.custom.len() - 1;
+        }
+        self.editing = None;
+    }
+
+    pub fn enabled_csv(&self) -> String {
+        crate::aliases::format_enabled(&self.enabled)
+    }
+
+    pub fn custom_value(&self) -> String {
+        crate::aliases::format_custom_aliases(&self.custom)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChecklistKind {
     ProxyTargets,
@@ -1520,6 +1658,7 @@ pub enum Overlay {
     Confirm(ConfirmModal),
     SshGuard(SshGuardModal),
     Packages(PackagesModal),
+    Aliases(AliasesModal),
     Checklist(ChecklistModal),
     FirewallServices(FirewallServicesModal),
     Commands(CommandModal),
@@ -2686,8 +2825,12 @@ pub(crate) fn detect_module_drift_in(
                 } else {
                     rooted_path(root, configured)
                 };
-                if !aliases.exists() {
-                    reasons.push("Global aliases file missing".into());
+                let expected = crate::aliases::render_aliases_script_for_settings(settings);
+                let in_sync = fs::read_to_string(&aliases)
+                    .map(|actual| actual == expected)
+                    .unwrap_or(false);
+                if !in_sync {
+                    reasons.push("Global aliases file out of sync".into());
                 }
             }
             if (is_truthy(&settings.install_lsd) || selected.contains("lsd"))
@@ -10477,6 +10620,7 @@ impl App {
         }
         if module == "packages" {
             self.applied_settings.lsd_custom_config = self.settings.lsd_custom_config.clone();
+            self.applied_settings.aliases_custom = self.settings.aliases_custom.clone();
         }
     }
 
@@ -10693,7 +10837,8 @@ impl App {
             self.applied_settings.set(meta.key, value);
         }
         if module == "packages" {
-            self.applied_settings.lsd_custom_config = defaults.lsd_custom_config;
+            self.applied_settings.lsd_custom_config = defaults.lsd_custom_config.clone();
+            self.applied_settings.aliases_custom = defaults.aliases_custom;
         }
     }
 
@@ -12616,6 +12761,10 @@ impl App {
         )));
     }
 
+    fn open_aliases(&mut self) {
+        self.overlay = Some(Overlay::Aliases(AliasesModal::open(&self.settings)));
+    }
+
     fn open_checklist(&mut self, kind: ChecklistKind) {
         self.overlay = Some(Overlay::Checklist(ChecklistModal { kind, cursor: 0 }));
     }
@@ -12801,6 +12950,10 @@ impl App {
                     self.open_packages();
                     return;
                 }
+                if meta.key == "aliases_enabled" {
+                    self.open_aliases();
+                    return;
+                }
                 match meta.kind {
                     SettingKind::Bool => self.toggle_bool_key(meta.key),
                     SettingKind::Enum(_) | SettingKind::SelectOrCustom(_) => {
@@ -12850,6 +13003,10 @@ impl App {
             TreeRow::Setting { meta, .. } => {
                 if meta.key == "packages" {
                     self.open_packages();
+                    return;
+                }
+                if meta.key == "aliases_enabled" {
+                    self.open_aliases();
                     return;
                 }
                 match meta.kind {
@@ -13243,6 +13400,11 @@ impl App {
             }
             Some(Overlay::Input(modal)) => modal.input.handle_paste(text),
             Some(Overlay::Commands(modal)) => modal.query.handle_paste(text),
+            Some(Overlay::Aliases(modal)) => {
+                if let Some(edit) = modal.editing.as_mut() {
+                    edit.input.handle_paste(text);
+                }
+            }
             Some(Overlay::Packages(modal)) if modal.adding_custom => {
                 modal.new_custom.handle_paste(text)
             }
@@ -14130,6 +14292,10 @@ impl App {
                         let len = modal.rows().len();
                         modal.cursor = step_index(modal.cursor, len, delta);
                     }
+                    Overlay::Aliases(modal) => {
+                        let len = modal.row_count();
+                        modal.cursor = step_index(modal.cursor, len, delta);
+                    }
                     Overlay::Commands(modal) => {
                         let len = modal.filtered().len();
                         modal.selected = step_index(modal.selected, len, delta);
@@ -14151,6 +14317,9 @@ impl App {
             ScrollArea::PackageList => {
                 if let Some(Overlay::Packages(modal)) = self.overlay.as_mut() {
                     let len = modal.rows().len();
+                    modal.cursor = step_index(modal.cursor, len, delta);
+                } else if let Some(Overlay::Aliases(modal)) = self.overlay.as_mut() {
+                    let len = modal.row_count();
                     modal.cursor = step_index(modal.cursor, len, delta);
                 }
             }
@@ -14839,7 +15008,18 @@ impl App {
                 }
             }
             HitAction::PackageRow(idx) => {
-                if let Some(Overlay::Packages(modal)) = self.overlay.as_mut() {
+                if let Some(Overlay::Aliases(modal)) = self.overlay.as_mut() {
+                    if idx < modal.row_count() {
+                        modal.cursor = idx;
+                        if idx < crate::aliases::BUILTIN_ALIASES.len() {
+                            modal.toggle_builtin();
+                        } else if modal.custom_index(idx).is_some() {
+                            modal.start_edit();
+                        } else {
+                            modal.start_add();
+                        }
+                    }
+                } else if let Some(Overlay::Packages(modal)) = self.overlay.as_mut() {
                     let rows = modal.rows();
                     if let Some(row) = rows.get(idx).cloned() {
                         modal.cursor = idx;
@@ -14848,7 +15028,9 @@ impl App {
                 }
             }
             HitAction::PackageAddCustom => {
-                if let Some(Overlay::Packages(modal)) = self.overlay.as_mut() {
+                if let Some(Overlay::Aliases(modal)) = self.overlay.as_mut() {
+                    modal.start_add();
+                } else if let Some(Overlay::Packages(modal)) = self.overlay.as_mut() {
                     modal.activate_row(PackageRow::AddCustom);
                 }
             }
@@ -16437,6 +16619,79 @@ impl App {
                         }
                         _ => self.overlay = Some(Overlay::SshGuard(modal)),
                     }
+                }
+            }
+            Overlay::Aliases(mut modal) => {
+                if modal.editing.is_some() {
+                    match key.code {
+                        KeyCode::Esc => modal.editing = None,
+                        KeyCode::Enter => modal.commit_edit(),
+                        _ => {
+                            if let Some(edit) = modal.editing.as_mut() {
+                                let _ = edit.input.handle_key(key);
+                            }
+                        }
+                    }
+                    self.overlay = Some(Overlay::Aliases(modal));
+                    return;
+                }
+                let row_count = modal.row_count();
+                match key.code {
+                    KeyCode::Esc => {}
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        modal.cursor = modal.cursor.saturating_sub(1);
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if modal.cursor + 1 < row_count {
+                            modal.cursor += 1;
+                        }
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Home => {
+                        modal.cursor = 0;
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::End => {
+                        modal.cursor = row_count.saturating_sub(1);
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Char(' ') => {
+                        modal.toggle_builtin();
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Char('a') => {
+                        modal.start_add();
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Char('e') => {
+                        modal.start_edit();
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Char('d') => {
+                        modal.delete_selected_custom();
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Enter if modal.is_add_row(modal.cursor) => {
+                        modal.start_add();
+                        self.overlay = Some(Overlay::Aliases(modal));
+                    }
+                    KeyCode::Enter => {
+                        let enabled_count = modal.enabled.len();
+                        let custom_count = modal.custom.len();
+                        self.settings.aliases_enabled = modal.enabled_csv();
+                        self.settings.aliases_custom = modal.custom_value();
+                        self.sync_module_selection_for("packages");
+                        self.refresh_module_drift("packages");
+                        self.set_status(
+                            format!(
+                                "Saved {} built-in and {} custom alias(es)",
+                                enabled_count, custom_count
+                            ),
+                            StatusKind::Ok,
+                        );
+                    }
+                    _ => self.overlay = Some(Overlay::Aliases(modal)),
                 }
             }
             Overlay::Packages(mut modal) => {

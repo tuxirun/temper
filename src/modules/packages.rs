@@ -16,7 +16,6 @@ use std::process::Command;
 
 pub const LSD_CONFIG_CANONICAL: &str = "/etc/lsd/config.yaml";
 pub const LSD_CONFIG_CONTENT: &str = include_str!("templates/lsd-config.yaml");
-pub const ALIASES_CONTENT: &str = include_str!("templates/aliases.sh");
 pub const COMPLETION_PROFILE_PATH: &str = "/etc/profile.d/99-temper-completion.sh";
 pub const TEMPER_COMPLETION_PATH: &str = "/usr/share/bash-completion/completions/temper";
 
@@ -597,11 +596,8 @@ fn deploy_lsd_config(ctx: &mut Ctx) {
 
 fn deploy_global_aliases(ctx: &mut Ctx) {
     let path = ctx.settings.aliases_file.clone();
-    ctx.write_config_file(&path, 0o644, ALIASES_CONTENT);
-    let target = ctx.target_user().clone();
-    if !target.is_root && target.exists {
-        ctx.write_user_config_file(".config/temper/aliases.sh", 0o644, ALIASES_CONTENT);
-    }
+    let content = crate::aliases::render_aliases_script_for_settings(&ctx.settings);
+    ctx.write_config_file(&path, 0o644, &content);
 }
 
 fn deploy_zsh_alias_hook(ctx: &mut Ctx) {
@@ -980,14 +976,17 @@ mod tests {
 
     #[test]
     fn aliases_are_root_and_no_sudo_safe() {
-        assert!(ALIASES_CONTENT
-            .contains("if [ \"$(id -u)\" -ne 0 ] && command -v sudo >/dev/null 2>&1; then"));
-        assert!(ALIASES_CONTENT.contains("_temper_sudo=\"\""));
-        assert!(ALIASES_CONTENT.contains("_temper_sudo=\"sudo \""));
-        assert!(ALIASES_CONTENT.contains("alias l='ls -l'"));
-        assert!(ALIASES_CONTENT.contains("alias ports=\"${_temper_sudo}"));
-        assert!(ALIASES_CONTENT.contains("unset _temper_sudo"));
-        assert!(ALIASES_CONTENT.contains("[ -r /etc/lsd/config.yaml ]"));
+        let aliases = crate::aliases::render_aliases_script_for_settings(&Settings::default());
+        assert!(
+            aliases.contains("if [ \"$(id -u)\" -ne 0 ] && command -v sudo >/dev/null 2>&1; then")
+        );
+        assert!(aliases.contains("_temper_sudo=\"\""));
+        assert!(aliases.contains("_temper_sudo=\"sudo \""));
+        assert!(aliases.contains("alias l='ls -l'"));
+        assert!(aliases.contains("alias ports=\"${_temper_sudo}"));
+        assert!(aliases.contains("unset _temper_sudo"));
+        assert!(aliases.contains("[ -r /etc/lsd/config.yaml ]"));
+        assert!(aliases.contains("alias ipp='curl -fsS https://ipinfo.io/ip'"));
         assert!(LSD_CONFIG_CONTENT.contains("icons:"));
         for removed_key in ["literal:", "truncate-owner:"] {
             assert!(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+mod aliases;
 mod audit;
 mod b64;
 mod cfgbackup;

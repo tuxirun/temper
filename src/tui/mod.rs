@@ -4404,6 +4404,14 @@ mod tests {
             packages.iter().any(|r| r.contains("aliases")),
             "{packages:?}"
         );
+        write("/etc/profile.d/aliases.sh", "alias ll='ls -l'\n");
+        let stale_aliases = app::detect_module_drift_in(&settings, "packages", &root);
+        assert!(
+            stale_aliases
+                .iter()
+                .any(|reason| reason == "Global aliases file out of sync"),
+            "stale aliases must be drift: {stale_aliases:?}"
+        );
 
         // ICMP ping mismatch.
         write("/proc/sys/net/ipv4/icmp_echo_ignore_all", "0\n");
@@ -4494,7 +4502,10 @@ mod tests {
             "# completion\n",
         );
         write("/usr/share/bash-completion/bash_completion", "# bash\n");
-        write("/etc/profile.d/aliases.sh", "alias ll='ls -l'\n");
+        write(
+            "/etc/profile.d/aliases.sh",
+            &crate::aliases::render_aliases_script_for_settings(&settings),
+        );
         write("/proc/sys/net/ipv4/icmp_echo_ignore_all", "1\n");
         write("/etc/hostname", "drift-host\n");
         for module in ["packages", "security", "system", "systemd"] {
@@ -4661,6 +4672,142 @@ mod tests {
         assert_eq!(app.settings.lsd_custom_config, "1");
         assert_eq!(app.settings.packages, "curl,lsd");
         assert!(!app.settings.packages.contains("lsd+config"));
+    }
+
+    #[test]
+    fn setup_aliases_modal_toggles_builtins_and_manages_custom_aliases() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        fn type_text(app: &mut App, text: &str) {
+            for ch in text.chars() {
+                app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+            }
+        }
+
+        let mut app = test_app();
+        app.switch_section(app::Section::Setup);
+        app.setup.module_idx = 2;
+        app.module_states = std::array::from_fn(|_| app::ModuleState::None);
+        app.applied_settings = app.settings.clone();
+        app.selected = [false; 9];
+        let text = frame_text(&mut app, 150, 48);
+        assert!(text.contains("Manage aliases"), "{text}");
+        assert!(text.contains("7 built-in — [Enter]"), "{text}");
+
+        let aliases_row = app
+            .current_tree_rows()
+            .iter()
+            .position(|row| {
+                matches!(
+                    row,
+                    meta::TreeRow::Setting { meta, .. } if meta.key == "aliases_enabled"
+                )
+            })
+            .expect("Manage aliases row");
+        app.setup.focus = app::Focus::Tree;
+        app.setup.selected_row = aliases_row;
+        app.nav_focus = app::NavFocus::Content;
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(app.overlay, Some(app::Overlay::Aliases(_))));
+
+        let text = frame_text(&mut app, 150, 48);
+        for expected in [
+            "Expand aliases after sudo",
+            "ss -tupln (or netstat -tupln)",
+            "curl -fsS https://ipinfo.io/ip",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+
+        // End/Home cover the full row range; toggle the first built-in (sudo).
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        if let Some(app::Overlay::Aliases(modal)) = &app.overlay {
+            assert!(!modal.enabled.contains("sudo"));
+        } else {
+            panic!("aliases modal closed after toggle");
+        }
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        type_text(&mut app, "myalias=ls -la && echo 'ok'");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        if let Some(app::Overlay::Aliases(modal)) = &app.overlay {
+            assert_eq!(modal.custom.len(), 1);
+            assert_eq!(modal.custom[0].0, "myalias");
+        } else {
+            panic!("aliases modal closed after add");
+        }
+
+        // A duplicate stays in inline edit mode and explains the rejection.
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        type_text(&mut app, "myalias=echo duplicate");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        if let Some(app::Overlay::Aliases(modal)) = &app.overlay {
+            assert_eq!(modal.custom.len(), 1);
+            assert_eq!(
+                modal
+                    .editing
+                    .as_ref()
+                    .and_then(|edit| edit.error.as_deref()),
+                Some("Custom alias 'myalias' already exists")
+            );
+        }
+        let text = frame_text(&mut app, 150, 48);
+        assert!(
+            text.contains("Custom alias 'myalias' already exists"),
+            "{text}"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(app.overlay, Some(app::Overlay::Aliases(_))));
+
+        // Move back to the custom row, edit it, then add and delete a second.
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        if let Some(app::Overlay::Aliases(modal)) = app.overlay.as_mut() {
+            modal
+                .editing
+                .as_mut()
+                .expect("inline custom edit")
+                .input
+                .clear();
+        }
+        type_text(&mut app, "myalias=ls -la && echo 'ok'; pwd");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        type_text(&mut app, "scratch=echo scratch");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        if let Some(app::Overlay::Aliases(modal)) = &app.overlay {
+            assert_eq!(modal.custom.len(), 2);
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        if let Some(app::Overlay::Aliases(modal)) = &app.overlay {
+            assert_eq!(modal.custom.len(), 1);
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(app.overlay.is_none());
+        assert_eq!(
+            app.settings.aliases_enabled,
+            "ls,ports,update,ipp,firewall,proxy"
+        );
+        assert_eq!(
+            app.settings.aliases_custom,
+            "myalias=ls -la && echo 'ok'; pwd\n"
+        );
+        assert!(meta::module_modified_count(&app.settings, &app.applied_settings, "packages") > 0);
+        let packages_idx = crate::sys::MODULE_ORDER
+            .iter()
+            .position(|module| *module == "packages")
+            .expect("packages module index");
+        assert!(app.selected[packages_idx]);
+        assert!(app
+            .selected_modules()
+            .iter()
+            .any(|module| module == "packages"));
+        let text = frame_text(&mut app, 150, 48);
+        assert!(text.contains("6/7 built-in, 1 custom — [Enter]"), "{text}");
     }
 
     #[test]
