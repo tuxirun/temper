@@ -45,15 +45,15 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 
 ## Current Baseline & Last 3-5 Changes
 
-- `Cargo.toml` version: `0.6.0-pre.25`.
-- Live `HEAD`: `de267bf` (`main`); working tree clean.
-- Latest tag: `v0.6.0-pre.25`.
+- `Cargo.toml` version: `0.6.0-pre.26`.
+- Live `HEAD`: `9ad24c3` (`main`); working tree clean.
+- Latest tag: `v0.6.0-pre.26`.
 - Last 5 commits (`git log -n 5 --oneline`, verbatim):
+  - `9ad24c3 ✨ feat(tui,manifest): separate module queue from persisted applied/failed state and add failure retry UX`
+  - `a1ed120 📸 docs(screenshots): refresh for v0.6.0-pre.25 [skip ci]`
+  - `d844f52 🔖 chore(release): bump version to 0.6.0-pre.25`
   - `de267bf 🐛 fix(containers,packages,ssh): Docker repo Compose plugin for Podman, single target user, and Fedora/RHEL fixes`
   - `fd6371e 🚚 chore: update repository references to tuxirun/temper`
-  - `2c43a52 📝 chore(state): refresh .a2a/STATE.md rolling snapshot`
-  - `cfb67a1 📸 docs(screenshots): refresh for manual [skip ci]`
-  - `2b0b618 🎨 fix(screenshots): two-pass renderer, JetBrains Mono metrics and 150x40 capture`
 
 ## Open Issues
 
