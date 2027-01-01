@@ -27,39 +27,39 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 - Keep `src/tui/` background spawns routed through `app::spawn_bg` /
   `App::start_runner` and avoid direct `Command::new` in `src/tui/views/`
   outside `system.rs`.
+- Single global target user (`TEMPER_TARGET_USER`, legacy `TEMPER_ADMIN_USER`
+  alias): removed `TEMPER_SSH_KEY_TARGET_USER`.
+- Podman installs `podman`, then the official `docker-compose-plugin` from
+  Docker's official repository, then `podman-docker`; removed the GitHub
+  Compose binary path and `TEMPER_COMPOSE_SOURCE` / `TEMPER_COMPOSE_VERSION`.
+- Packages `Repos` is full CRUD (`t`/`Space` toggle, `v` raw view, `a` add,
+  `x` remove with protected system-repo guard, `/` filter, `o`/`O` sort).
 
 ## Files in Play
 
-`scripts/screenshots/{capture.sh,generate.sh,ansi.py,render.py,render_shots.py,test_render_shots.py}`,
-`.github/workflows/{ci.yml,release.yml,screenshots.yml}`, `.gitignore`,
-`docs/configuration.md`, `AGENTS.md`, `Cargo.toml`.
+`src/config.rs`, `src/modules/{containers,packages,security,ssh}.rs`,
+`src/{fail2ban,packages,uninstall}.rs`, `src/sys/http.rs`,
+`src/tui/{meta,widgets}.rs`, `docs/configuration.md`, `AGENTS.md`, `README.md`,
+`.a2a/STATE.md`, `scripts/screenshots/{capture.sh,generate.sh,ansi.py,render.py,render_shots.py,test_render_shots.py}`,
+`.github/workflows/{ci.yml,release.yml,screenshots.yml}`, `Cargo.toml`.
 
 ## Current Baseline & Last 3-5 Changes
 
-- `Cargo.toml` version: `0.6.0-pre.24`.
-- Live `HEAD`: `cfb67a1` (`main`, synced with `origin/main`, working tree clean).
-- Latest tag: `v0.6.0-pre.24`.
+- `Cargo.toml` version: `0.6.0-pre.25`.
+- Live `HEAD`: `de267bf` (`main`); working tree clean.
+- Latest tag: `v0.6.0-pre.25`.
 - Last 5 commits (`git log -n 5 --oneline`, verbatim):
+  - `de267bf 🐛 fix(containers,packages,ssh): Docker repo Compose plugin for Podman, single target user, and Fedora/RHEL fixes`
+  - `fd6371e 🚚 chore: update repository references to tuxirun/temper`
+  - `2c43a52 📝 chore(state): refresh .a2a/STATE.md rolling snapshot`
   - `cfb67a1 📸 docs(screenshots): refresh for manual [skip ci]`
   - `2b0b618 🎨 fix(screenshots): two-pass renderer, JetBrains Mono metrics and 150x40 capture`
-  - `5acade9 📸 docs(screenshots): refresh for manual [skip ci]`
-  - `aa38daf 🐛 fix(screenshots): fix CI telemetry sanitization and upgrade HiDPI renderer`
-  - `1914e92 📝 chore(state): refresh .a2a/STATE.md rolling snapshot at 7ec7ed8`
 
 ## Open Issues
 
-- `docs/configuration.md`: `Packages > Repos` still notes "read-only list"
-  despite full CRUD (`toggle_repo`, `add_repo`, `remove_repo`) in
-  `src/packages.rs`.
-- `AGENTS.md`: section-count drift (states "eleven active cohesive multi-view
-  sections" while listing 14).
-- Optional: add the reusable automated TUI screenshot guidelines into
-  `AGENTS.md`.
+- None.
 
 ## Next Steps
 
-- Start fresh Leader chat and run `a2a s`.
-- Confirm whether to run a doc/polish pass (`docs/configuration.md` +
-  `AGENTS.md` count and screenshot rules), cut `v0.6.0-pre.25`, or begin a
-  `v1.0.0` readiness audit (major gate requires explicit PO approval before
-  promoting to stable `1.0`).
+- Begin a `v1.0.0` readiness audit
+  (major gate requires explicit PO approval before promoting to stable `1.0`).
