@@ -165,7 +165,7 @@ pub const GROUPS: &[PackageGroup] = &[
                 name: "nano",
                 label: "nano",
                 binary: "nano",
-                default: false,
+                default: true,
             },
             PackageItem {
                 name: "tree",
@@ -183,13 +183,54 @@ pub const GROUPS: &[PackageGroup] = &[
                 name: "lsd",
                 label: "Modern ls replacement",
                 binary: "lsd",
-                default: false,
+                default: true,
             },
             PackageItem {
                 name: "bash-completion",
                 label: "bash-completion (tab completion)",
                 binary: "bash-completion",
                 default: true,
+            },
+        ],
+    },
+    PackageGroup {
+        title: "Server & Feature Tools",
+        items: &[
+            PackageItem {
+                name: "wireguard-tools",
+                label: "WireGuard VPN tools (VPN menu)",
+                binary: "wg",
+                default: false,
+            },
+            PackageItem {
+                name: "certbot",
+                label: "Let's Encrypt TLS client (Certs menu)",
+                binary: "certbot",
+                default: false,
+            },
+            PackageItem {
+                name: "fail2ban",
+                label: "Intrusion prevention (Fail2ban menu)",
+                binary: "fail2ban-client",
+                default: false,
+            },
+            PackageItem {
+                name: "tuned",
+                label: "Performance tuning daemon (Kernel menu)",
+                binary: "tuned-adm",
+                default: false,
+            },
+            PackageItem {
+                name: "smartmontools",
+                label: "Disk SMART diagnostics (Storage/Hardware)",
+                binary: "smartctl",
+                default: false,
+            },
+            PackageItem {
+                name: "gh",
+                label: "GitHub CLI (official repo)",
+                binary: "gh",
+                default: false,
             },
         ],
     },
@@ -245,14 +286,57 @@ pub fn sync_to_csv(selected: &BTreeSet<String>, original: &str) -> String {
     out.join(",")
 }
 
-/// Whether a checklist item is present on this host. Most items ship a
-/// command on PATH; `bash-completion` only installs shell hook scripts.
+fn have_any(binaries: &[&str]) -> bool {
+    binaries.iter().any(|b| have(b))
+}
+
+fn ca_certificates_installed(
+    update_ca_certificates: bool,
+    update_ca_trust: bool,
+    rhel_bundle: bool,
+    debian_bundle: bool,
+) -> bool {
+    update_ca_certificates || update_ca_trust || rhel_bundle || debian_bundle
+}
+
+fn bash_completion_installed(debian_hook: bool, legacy_hook: bool) -> bool {
+    debian_hook || legacy_hook
+}
+
+/// Whether a checklist item is present on this host without spawning a
+/// package manager. Most items ship a command on PATH; a few use their real
+/// distro-specific tooling/bundles (`ca-certificates`, `bash-completion`) or
+/// sbin paths on RHEL-family hosts.
 pub fn item_installed(item: &PackageItem) -> bool {
-    if item.binary == "bash-completion" {
-        Path::new("/usr/share/bash-completion/bash_completion").exists()
-            || Path::new("/etc/bash_completion").exists()
-    } else {
-        have(item.binary)
+    match item.name {
+        "ca-certificates" => ca_certificates_installed(
+            have("update-ca-certificates"),
+            have("update-ca-trust"),
+            Path::new("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem").exists(),
+            Path::new("/etc/ssl/certs/ca-certificates.crt").exists(),
+        ),
+        "bash-completion" => bash_completion_installed(
+            Path::new("/usr/share/bash-completion/bash_completion").exists(),
+            Path::new("/etc/bash_completion").exists(),
+        ),
+        "dnsutils" => have_any(&["dig", "nslookup", "/usr/bin/dig", "/usr/bin/nslookup"]),
+        "gnupg" => have_any(&["gpg", "/usr/bin/gpg", "/bin/gpg"]),
+        "iproute2" => have_any(&["ip", "/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip", "/bin/ip"]),
+        "mtr" => have_any(&["mtr", "/usr/bin/mtr", "/usr/sbin/mtr"]),
+        "tcpdump" => have_any(&["tcpdump", "/usr/bin/tcpdump", "/usr/sbin/tcpdump"]),
+        "vim" => have_any(&["vim", "/usr/bin/vim", "/bin/vim"]),
+        "nano" => have_any(&["nano", "/usr/bin/nano", "/bin/nano"]),
+        "wireguard-tools" => have_any(&["wg", "/usr/bin/wg"]),
+        "certbot" => have_any(&["certbot", "/usr/bin/certbot"]),
+        "fail2ban" => have_any(&[
+            "fail2ban-client",
+            "/usr/bin/fail2ban-client",
+            "/usr/sbin/fail2ban-client",
+        ]),
+        "tuned" => have_any(&["tuned-adm", "/usr/bin/tuned-adm", "/usr/sbin/tuned-adm"]),
+        "smartmontools" => have_any(&["smartctl", "/usr/bin/smartctl", "/usr/sbin/smartctl"]),
+        "gh" => have_any(&["gh", "/usr/bin/gh", "/usr/local/bin/gh"]),
+        _ => have(item.binary),
     }
 }
 
@@ -287,14 +371,17 @@ mod tests {
         for name in defaults.split(',') {
             assert!(is_known(name), "{} missing from checklist", name);
         }
-        assert_eq!(parse_selected(defaults).len(), 19);
-        assert!(parse_selected(defaults).contains("bash-completion"));
+        assert_eq!(parse_selected(defaults).len(), 21);
+        let selected = parse_selected(defaults);
+        for name in ["bash-completion", "nano", "lsd"] {
+            assert!(selected.contains(name), "{name} must be a default");
+        }
         let flagged: BTreeSet<String> = all_items()
             .into_iter()
             .filter(|i| i.default)
             .map(|i| i.name.to_string())
             .collect();
-        assert_eq!(flagged, parse_selected(defaults));
+        assert_eq!(flagged, selected);
         // The compiled Settings default matches the flagged list.
         assert_eq!(
             parse_selected(&crate::config::Settings::default().packages),
@@ -310,8 +397,95 @@ mod tests {
             .expect("lsd missing from the package checklist");
         assert_eq!(item.binary, "lsd");
         assert_eq!(item.label, "Modern ls replacement");
+        assert!(item.default);
         assert!(is_known("lsd"));
         assert!(parse_selected("curl,lsd").contains("lsd"));
+    }
+
+    #[test]
+    fn server_feature_tools_group_is_opt_in() {
+        let group = GROUPS
+            .iter()
+            .find(|g| g.title == "Server & Feature Tools")
+            .expect("Server & Feature Tools group missing");
+        let expected = [
+            ("wireguard-tools", "wg", "WireGuard VPN tools (VPN menu)"),
+            (
+                "certbot",
+                "certbot",
+                "Let's Encrypt TLS client (Certs menu)",
+            ),
+            (
+                "fail2ban",
+                "fail2ban-client",
+                "Intrusion prevention (Fail2ban menu)",
+            ),
+            (
+                "tuned",
+                "tuned-adm",
+                "Performance tuning daemon (Kernel menu)",
+            ),
+            (
+                "smartmontools",
+                "smartctl",
+                "Disk SMART diagnostics (Storage/Hardware)",
+            ),
+            ("gh", "gh", "GitHub CLI (official repo)"),
+        ];
+        assert_eq!(group.items.len(), expected.len());
+        for (name, binary, label) in expected {
+            let item = group
+                .items
+                .iter()
+                .find(|i| i.name == name)
+                .unwrap_or_else(|| panic!("{name} missing from server tools"));
+            assert_eq!(item.binary, binary, "{name}");
+            assert_eq!(item.label, label, "{name}");
+            assert!(!item.default, "{name} must be opt-in");
+            assert!(is_known(name));
+        }
+        // Optional tools are not part of TEMPER_PACKAGES defaults.
+        let defaults = parse_selected(default_packages_csv());
+        for name in [
+            "wireguard-tools",
+            "certbot",
+            "fail2ban",
+            "tuned",
+            "smartmontools",
+            "gh",
+        ] {
+            assert!(!defaults.contains(name), "{name} must not be default");
+        }
+    }
+
+    #[test]
+    fn ca_certificates_detects_debian_and_rhel_layouts() {
+        assert!(ca_certificates_installed(true, false, false, false));
+        assert!(ca_certificates_installed(false, true, false, false));
+        assert!(ca_certificates_installed(false, false, true, false));
+        assert!(ca_certificates_installed(false, false, false, true));
+        assert!(!ca_certificates_installed(false, false, false, false));
+        let item = all_items()
+            .into_iter()
+            .find(|i| i.name == "ca-certificates")
+            .expect("ca-certificates missing");
+        assert_eq!(item.binary, "update-ca-certificates");
+        // Detection must never panic and must agree with the pure predicate
+        // for the current host layout.
+        let live = ca_certificates_installed(
+            have("update-ca-certificates"),
+            have("update-ca-trust"),
+            Path::new("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem").exists(),
+            Path::new("/etc/ssl/certs/ca-certificates.crt").exists(),
+        );
+        assert_eq!(item_installed(item), live);
+    }
+
+    #[test]
+    fn bash_completion_installed_checks_shell_hooks() {
+        assert!(bash_completion_installed(true, false));
+        assert!(bash_completion_installed(false, true));
+        assert!(!bash_completion_installed(false, false));
     }
 
     #[test]

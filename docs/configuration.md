@@ -232,6 +232,12 @@ Views:
   (protected system repositories are refused), `o` cycles the sort column, `O`
   flips the sort direction and `r` refreshes. Every repository mutation is
   atomic, honors `--dry-run` and is audited.
+  The curated package checklist (`k`) shows a one-line legend
+  (`Checked = ensured on Apply & saved in preset · [installed] on host · [to install] pending`)
+  and four clear row states: selected+installed (green `[✓]`/`[installed]`),
+  selected+missing (amber `[✓]`/`[to install]`), unselected+installed (dim
+  `[ ]`/`[installed on host]`) and unselected+missing (normal `[ ]`); group
+  headers include a pending-install count when selected items are missing.
 - `Kernel`: `Sysctl | Modules | Tuned & Limits` sub-tabs switched with `←/→`
   or `Tab`. `Sysctl` lists curated server keys (18-key metadata) as an aligned
   `KEY | LIVE | PERSISTED | REC | OWNER` table with conflict detection, read
@@ -390,8 +396,10 @@ checks every 10 seconds (or every minute on cron fallback):
    `/var/lib/temper/ssh-guard/` — no permanent timer or cron job is left behind.
 
 The guard is only armed when SSH configuration actually changes, and is skipped
-in `--dry-run`. `--confirm-ssh` or `sudo temper-ssh-confirm` disarms it
-immediately.
+in `--dry-run`. `--confirm-ssh`, `sudo temper-ssh-confirm`, the guard modal's
+`Enter`/`y`, or the SSH Config `[c] Confirm Guard` action disarms it immediately,
+verifies that the guard files and units are gone, surfaces any cleanup failure,
+and refreshes the SSH Config status strip so the armed indicator disappears.
 
 ## Revert and uninstall
 
@@ -470,8 +478,8 @@ are never deleted automatically.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TEMPER_PACKAGES` | `curl,wget,git,jq,tmux,htop,btop,ncdu,mtr,rsync,unzip,ca-certificates,gnupg,dnsutils,iproute2,zstd,lsof,tcpdump` | Essentials list (mapped per distro; `btop` best-effort). A failed batch is retried package by package. The Setup `k` checklist edits this same comma-separated value; unknown/custom package names are preserved. |
-| `TEMPER_INSTALL_LSD` | `0` | Legacy flag kept for old configs/presets (`1` still requests lsd); `lsd` is normally selected as a regular item in the Packages checklist. |
+| `TEMPER_PACKAGES` | `curl,wget,git,rsync,unzip,ca-certificates,gnupg,iproute2,zstd,htop,btop,ncdu,mtr,dnsutils,lsof,tcpdump,jq,tmux,nano,lsd,bash-completion` | Essentials list (mapped per distro; `btop` best-effort). A failed batch is retried package by package. The Setup `k` checklist edits this same comma-separated value; unknown/custom package names are preserved. The opt-in `Server & Feature Tools` group adds `wireguard-tools`, `certbot`, `fail2ban`, `tuned`, `smartmontools` and `gh`; `gh` is installed only from the official GitHub CLI repository (APT keyring/source or DNF `gh-cli.repo`, never a raw GitHub binary download), and `lsd` uses the native package when compatible or the existing SHA-256-verified release fallback. |
+| `TEMPER_INSTALL_LSD` | `0` | Legacy flag kept for old configs/presets (`1` still requests lsd); `lsd` is normally selected as a default item in the Packages checklist. |
 | `TEMPER_LSD_CUSTOM_CONFIG` | `1` | Deploy temper's default `config.yaml` and user symlinks when `lsd` is installed (`0` skips). |
 | `TEMPER_LSD_VERSION` | `latest` | Legacy: `latest` or a pinned release tag for the verified GitHub fallback binary. |
 | `TEMPER_LSD_CONFIG_PATH` | `/etc/lsd/config.yaml` | Legacy: canonical lsd config path (also written to `/etc/xdg/lsd/config.yaml`). |

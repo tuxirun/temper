@@ -806,7 +806,12 @@ pub fn apply_ssh_config(
     if bin.is_empty() {
         ctx.restore_from_backup(DROPIN_PATH);
         restore_listen_dropins(ctx);
-        let _ = crate::modules::ssh::confirm_guard(ctx);
+        if let Err(e) = crate::modules::ssh::confirm_guard(ctx) {
+            ctx.log.warn(&format!(
+                "Could not disarm the SSH rollback guard after rollback: {}",
+                e
+            ));
+        }
         record_audit(false, "sshd binary not found".into());
         return Err(anyhow!("sshd binary not found"));
     }
@@ -828,7 +833,12 @@ pub fn apply_ssh_config(
             .unwrap_or_else(|| "sshd -t failed to run".into());
         ctx.restore_from_backup(DROPIN_PATH);
         restore_listen_dropins(ctx);
-        let _ = crate::modules::ssh::confirm_guard(ctx);
+        if let Err(e) = crate::modules::ssh::confirm_guard(ctx) {
+            ctx.log.warn(&format!(
+                "Could not disarm the SSH rollback guard after rollback: {}",
+                e
+            ));
+        }
         record_audit(false, format!("sshd -t failed: {}", detail));
         return Err(anyhow!("sshd -t failed: {}", detail));
     }

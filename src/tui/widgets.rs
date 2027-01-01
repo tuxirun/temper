@@ -2630,6 +2630,35 @@ fn render_ssh_guard(
     );
 }
 
+fn truncate_spans(spans: Vec<Span<'static>>, max: usize) -> Line<'static> {
+    let total: usize = spans
+        .iter()
+        .map(|s| display_width(s.content.as_ref()))
+        .sum();
+    if total <= max {
+        return Line::from(spans);
+    }
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let mut buf = String::new();
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if max == 0 || used + w + 1 > max {
+                buf.push('…');
+                out.push(Span::styled(buf, span.style));
+                return Line::from(out);
+            }
+            buf.push(ch);
+            used += w;
+        }
+        if !buf.is_empty() {
+            out.push(Span::styled(buf, span.style));
+        }
+    }
+    Line::from(out)
+}
+
 fn render_packages(
     frame: &mut Frame,
     area: Rect,
@@ -2641,9 +2670,9 @@ fn render_packages(
         .width
         .saturating_sub(8)
         .clamp(area.width.min(54), area.width.min(92));
-    let height = (rows.len() as u16 + 5)
+    let height = (rows.len() as u16 + 6)
         .min(area.height.saturating_sub(4))
-        .max(10);
+        .max(11);
     let modal_rect = centered_rect(area, width.min(area.width), height.min(area.height));
     let inner = draw_modal_block(
         frame,
@@ -2651,11 +2680,21 @@ fn render_packages(
         "Packages — checkbox tree (TEMPER_PACKAGES)",
         app,
     );
+    let legend =
+        "Checked = ensured on Apply & saved in preset · [installed] on host · [to install] pending";
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_width(legend, inner.width as usize),
+            theme::on_panel(theme::dim()),
+        )))
+        .style(theme::panel()),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
     let body = Rect::new(
         inner.x,
-        inner.y,
+        inner.y + 1,
         inner.width,
-        inner.height.saturating_sub(1),
+        inner.height.saturating_sub(2),
     );
     // The drawable rows are the body minus nothing: the hint line is already
     // outside `body`, so a one-row overflow must still show the scrollbar.
@@ -2713,22 +2752,37 @@ fn render_packages(
                     .iter()
                     .filter(|i| modal.installed.contains(i.name))
                     .count();
+                let pending_n = group
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        modal.selected.contains(i.name) && !modal.installed.contains(i.name)
+                    })
+                    .count();
                 let all_on = group.items.iter().all(|i| modal.selected.contains(i.name));
                 let mark = if all_on {
                     g.box_checked()
                 } else {
                     g.box_unchecked()
                 };
-                (
+                let counts = if pending_n > 0 {
                     format!(
-                        "{} {} {}  ({}/{} selected, {} installed)",
-                        g.tree_open(),
-                        mark,
-                        group.title,
+                        "({}/{} selected, {} installed, {} to install)",
+                        selected_n,
+                        group.items.len(),
+                        installed_n,
+                        pending_n
+                    )
+                } else {
+                    format!(
+                        "({}/{} selected, {} installed)",
                         selected_n,
                         group.items.len(),
                         installed_n
-                    ),
+                    )
+                };
+                (
+                    format!("{} {} {}  {}", g.tree_open(), mark, group.title, counts),
                     if focused {
                         theme::selected()
                     } else {
@@ -2746,24 +2800,36 @@ fn render_packages(
                 } else {
                     g.box_unchecked()
                 };
-                let badge = if installed { "  [installed]" } else { "" };
                 let connector = if ii + 1 == group.items.len() {
                     g.branch_last()
                 } else {
                     g.branch_mid()
                 };
-                let text = format!(
-                    "  {} {} {:<16} {}{}",
-                    connector, mark, item.name, item.label, badge
-                );
-                let style = if focused {
-                    theme::selected()
+                let (row_mark_style, badge, badge_style) = if on && installed {
+                    (theme::ok(), "  [installed]", theme::ok())
                 } else if on {
-                    theme::base()
+                    (theme::warn(), "  [to install]", theme::warn())
+                } else if installed {
+                    (theme::dim(), "  [installed on host]", theme::dim())
                 } else {
-                    theme::muted()
+                    (theme::base(), "", theme::base())
                 };
-                (text, style)
+                let label_style = if on { theme::base() } else { theme::muted() };
+                let (mark_style, label_style, badge_style, connector_style) = if focused {
+                    let selected = theme::selected();
+                    (selected, selected, selected, selected)
+                } else {
+                    (row_mark_style, label_style, badge_style, theme::muted())
+                };
+                let spans = vec![
+                    Span::styled(format!("  {} ", connector), connector_style),
+                    Span::styled(mark.to_string(), mark_style),
+                    Span::styled(format!(" {:<16} {}", item.name, item.label), label_style),
+                    Span::styled(badge.to_string(), badge_style),
+                ];
+                lines.push(truncate_spans(spans, inner_w));
+                line_rows.push((idx, is_add_custom));
+                continue;
             }
             PackageRow::AddCustom => {
                 let text = if modal.adding_custom {

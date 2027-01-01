@@ -4870,6 +4870,68 @@ mod tests {
     }
 
     #[test]
+    fn ssh_guard_confirm_clears_armed_banner_and_modal() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.switch_section(app::Section::Ssh);
+        app.ssh_sub = 0;
+        app.ssh_view.rx = Some(std::sync::mpsc::channel::<crate::sshcfg::SshConfigLoad>().1);
+        app.health_rx = Some(std::sync::mpsc::channel::<crate::health::HealthReport>().1);
+        let load = crate::sshcfg::SshConfigLoad {
+            config: crate::sshcfg::SshConfig::default(),
+            effective: true,
+            penalty_supported: true,
+            active: true,
+            ssh_client: None,
+            guard_active: true,
+            has_authorized_keys: true,
+        };
+        app.ssh_view.draft = load.config.clone();
+        app.ssh_view.loaded = load.config.clone();
+        app.ssh_view.load = Some(load);
+        app.dry_run = false;
+        let text = frame_text(&mut app, 160, 40);
+        assert!(text.contains("Rollback guard: armed"), "{text}");
+        assert!(text.contains("[c] Confirm Guard"), "{text}");
+
+        app.overlay = Some(app::Overlay::SshGuard(app::SshGuardModal {
+            deadline_epoch: 0,
+            port: "22".into(),
+            user: "root".into(),
+            log_offset: 0,
+            log_file: None,
+            status: app::SshGuardStatus::Active,
+            message: String::new(),
+        }));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::SshGuard(modal)) => {
+                assert_eq!(modal.status, app::SshGuardStatus::ConfirmedManual);
+                assert!(modal.message.contains("confirmed"), "{}", modal.message);
+            }
+            other => panic!("expected confirmed guard modal, got {other:?}"),
+        }
+        assert!(!app.ssh_view.load.as_ref().unwrap().guard_active);
+
+        // Second Enter closes the confirmed modal.
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.overlay.is_none(), "{:?}", app.overlay);
+        let text = frame_text(&mut app, 160, 40);
+        assert!(text.contains("Rollback guard: none"), "{text}");
+        assert!(!text.contains("Rollback guard: armed"), "{text}");
+        assert!(!text.contains("[c] Confirm Guard"), "{text}");
+
+        // The SSH Config 'c' action also disarms and clears the banner.
+        app.dry_run = true;
+        app.ssh_view.load.as_mut().unwrap().guard_active = true;
+        app.ssh_view.rx = Some(std::sync::mpsc::channel::<crate::sshcfg::SshConfigLoad>().1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert!(!app.ssh_view.load.as_ref().unwrap().guard_active);
+        let text = frame_text(&mut app, 160, 40);
+        assert!(text.contains("Rollback guard: none"), "{text}");
+    }
+
+    #[test]
     fn help_overlay_documents_fail2ban_ignore_ssh_ip_key() {
         let mut app = test_app();
         app.overlay = Some(app::Overlay::Help(app::HelpModal::default()));

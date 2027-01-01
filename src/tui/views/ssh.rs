@@ -271,16 +271,18 @@ fn render_config_tab(frame: &mut Frame, area: Rect, app: &mut App) {
     if msg_h > 0 {
         frame.render_widget(Paragraph::new(msg_lines).style(theme::base()), chunks[2]);
     }
-    render_action_bar(
-        frame,
-        chunks[3],
-        app,
-        &[
-            ("[a] Apply Safely", "a"),
-            ("[t] Test sshd -t", "t"),
-            ("[r] Refresh", "r"),
-        ],
-    );
+    let mut actions: Vec<(&str, &str)> = vec![("[a] Apply Safely", "a"), ("[t] Test sshd -t", "t")];
+    if app
+        .ssh_view
+        .load
+        .as_ref()
+        .map(|l| l.guard_active)
+        .unwrap_or(false)
+    {
+        actions.push(("[c] Confirm Guard", "c"));
+    }
+    actions.push(("[r] Refresh", "r"));
+    render_action_bar(frame, chunks[3], app, &actions);
 }
 
 fn render_logins_tab(frame: &mut Frame, area: Rect, app: &mut App) {

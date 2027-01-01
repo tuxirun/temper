@@ -743,8 +743,8 @@ impl PackagesModal {
             .cloned()
             .collect();
         let installed = crate::pkglist::all_items()
-            .iter()
-            .filter(|i| crate::sys::cmd::have(i.binary))
+            .into_iter()
+            .filter(|i| crate::pkglist::item_installed(i))
             .map(|i| i.name.to_string())
             .collect();
         Self {
@@ -7034,6 +7034,26 @@ impl App {
         self.ssh_view.test_rx = Some(rx);
     }
 
+    /// Clear every piece of UI state that reports the SSH rollback guard as
+    /// armed, then reload SSH config/health so the armed banner disappears.
+    fn on_ssh_guard_confirmed(&mut self) {
+        if let Some(load) = self.ssh_view.load.as_mut() {
+            load.guard_active = false;
+        }
+        self.refresh_health();
+        self.refresh_if_idle(self.ssh_view.rx.is_some(), Self::refresh_ssh_config);
+    }
+
+    fn confirm_ssh_guard_action(&mut self) -> Result<(), String> {
+        let mut ctx = self.make_action_ctx();
+        crate::modules::ssh::confirm_guard(&mut ctx).map_err(|e| e.to_string())?;
+        if crate::modules::ssh::guard_active() {
+            return Err("SSH rollback guard is still armed after confirm".into());
+        }
+        self.on_ssh_guard_confirmed();
+        Ok(())
+    }
+
     fn start_ssh_apply(&mut self) {
         if self.ssh_view.apply_rx.is_some() {
             self.ssh_view.message = Some("SSH apply is already running".into());
@@ -7174,6 +7194,34 @@ impl App {
             KeyCode::Char('a') => {
                 self.ssh_view.apply_force = false;
                 self.start_ssh_apply();
+            }
+            KeyCode::Char('c') => {
+                let active = self
+                    .ssh_view
+                    .load
+                    .as_ref()
+                    .map(|l| l.guard_active)
+                    .unwrap_or(false)
+                    || crate::modules::ssh::guard_active();
+                if !active {
+                    self.ssh_view.message = Some("No active SSH rollback guard".into());
+                } else {
+                    match self.confirm_ssh_guard_action() {
+                        Ok(()) => {
+                            self.ssh_view.message =
+                                Some("SSH rollback guard confirmed and disarmed".into());
+                            self.set_status("SSH rollback guard disarmed", StatusKind::Ok);
+                        }
+                        Err(e) => {
+                            self.ssh_view.message =
+                                Some(format!("Could not confirm SSH rollback guard: {}", e));
+                            self.set_status(
+                                format!("Could not confirm SSH rollback guard: {}", e),
+                                StatusKind::Error,
+                            );
+                        }
+                    }
+                }
             }
             KeyCode::Char('t') => self.refresh_ssh_test(),
             KeyCode::Char('r') => {
@@ -11013,8 +11061,9 @@ impl App {
         }
         if let Some(rx) = &self.ssh_view.rx {
             match rx.try_recv() {
-                Ok(load) => {
+                Ok(mut load) => {
                     self.finish_status_tag("ssh", "Refreshed", StatusKind::Ok);
+                    load.guard_active = crate::modules::ssh::guard_active();
                     self.ssh_view.draft = load.config.clone();
                     self.ssh_view.loaded = load.config.clone();
                     self.ssh_view.load = Some(load);
@@ -16284,13 +16333,12 @@ impl App {
                 if modal.status == SshGuardStatus::Active {
                     match key.code {
                         KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
-                            match crate::modules::ssh::watchdog_action("--confirm") {
+                            match self.confirm_ssh_guard_action() {
                                 Ok(()) => {
                                     modal.status = SshGuardStatus::ConfirmedManual;
                                     modal.message =
                                         "✔ SSH change confirmed — guard disarmed!".into();
                                     self.set_status("SSH guard confirmed", StatusKind::Ok);
-                                    self.refresh_health();
                                     self.overlay = Some(Overlay::SshGuard(modal));
                                 }
                                 Err(e) => {
@@ -16313,7 +16361,7 @@ impl App {
                                         "SSH configuration rolled back",
                                         StatusKind::Warn,
                                     );
-                                    self.refresh_health();
+                                    self.on_ssh_guard_confirmed();
                                     self.overlay = Some(Overlay::SshGuard(modal));
                                 }
                                 Err(e) => {
@@ -19946,48 +19994,72 @@ impl App {
     }
 
     pub fn poll_overlays(&mut self) {
-        let Some(Overlay::SshGuard(modal)) = self.overlay.as_mut() else {
-            return;
-        };
-        if modal.status != SshGuardStatus::Active {
-            return;
-        }
-        let (new_text, new_offset) = read_appended_log(&modal.log_file, modal.log_offset);
-        if new_offset != modal.log_offset {
-            modal.log_offset = new_offset;
-        }
-        let lower = new_text.to_ascii_lowercase();
-        if lower.contains("new ssh login detected") || lower.contains("disarmed automatically") {
-            modal.status = SshGuardStatus::ConfirmedAuto;
-            modal.message = "✔ New SSH login detected — guard disarmed!".into();
-            self.refresh_health();
-            return;
-        }
-        if lower.contains("rollback completed")
-            || lower.contains("rolling back")
-            || lower.contains("rollback triggered manually")
-        {
-            modal.status = SshGuardStatus::RolledBack;
-            modal.message = "↺ SSH configuration rolled back to the previous state!".into();
-            self.refresh_health();
-            return;
-        }
-        if lower.contains("confirmed manually") || lower.contains("guard confirmed") {
-            modal.status = SshGuardStatus::ConfirmedManual;
-            modal.message = "✔ SSH change confirmed — guard disarmed!".into();
-            self.refresh_health();
-            return;
-        }
-        if !modules::ssh::guard_active() {
-            if epoch_now() >= modal.deadline_epoch {
-                modal.status = SshGuardStatus::RolledBack;
-                modal.message = "↺ SSH configuration rolled back after timeout!".into();
-                self.refresh_health();
-            } else {
-                modal.status = SshGuardStatus::ConfirmedManual;
-                modal.message = "✔ SSH rollback guard disarmed!".into();
-                self.refresh_health();
+        let transition = {
+            let Some(Overlay::SshGuard(modal)) = self.overlay.as_mut() else {
+                return;
+            };
+            if modal.status != SshGuardStatus::Active {
+                return;
             }
+            let (new_text, new_offset) = read_appended_log(&modal.log_file, modal.log_offset);
+            if new_offset != modal.log_offset {
+                modal.log_offset = new_offset;
+            }
+            let lower = new_text.to_ascii_lowercase();
+            let next = if lower.contains("new ssh login detected")
+                || lower.contains("disarmed automatically")
+            {
+                Some((
+                    SshGuardStatus::ConfirmedAuto,
+                    "✔ New SSH login detected — guard disarmed!",
+                ))
+            } else if lower.contains("rollback completed")
+                || lower.contains("rolling back")
+                || lower.contains("rollback triggered manually")
+            {
+                Some((
+                    SshGuardStatus::RolledBack,
+                    "↺ SSH configuration rolled back to the previous state!",
+                ))
+            } else if lower.contains("confirmed manually") || lower.contains("guard confirmed") {
+                Some((
+                    SshGuardStatus::ConfirmedManual,
+                    "✔ SSH change confirmed — guard disarmed!",
+                ))
+            } else if !modules::ssh::guard_active() {
+                if epoch_now() >= modal.deadline_epoch {
+                    Some((
+                        SshGuardStatus::RolledBack,
+                        "↺ SSH configuration rolled back after timeout!",
+                    ))
+                } else {
+                    Some((
+                        SshGuardStatus::ConfirmedManual,
+                        "✔ SSH rollback guard disarmed!",
+                    ))
+                }
+            } else {
+                None
+            };
+            if let Some((status, message)) = next {
+                modal.status = status;
+                modal.message = message.into();
+                Some(status)
+            } else {
+                None
+            }
+        };
+        if let Some(status) = transition {
+            if matches!(
+                status,
+                SshGuardStatus::ConfirmedAuto | SshGuardStatus::ConfirmedManual
+            ) {
+                if let Some(load) = self.ssh_view.load.as_mut() {
+                    load.guard_active = false;
+                }
+                self.refresh_if_idle(self.ssh_view.rx.is_some(), Self::refresh_ssh_config);
+            }
+            self.refresh_health();
         }
     }
 

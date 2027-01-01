@@ -103,14 +103,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
     d.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-/// Essential and optional package lists for the batch install. `lsd` is
-/// excluded from both because `install_lsd()` owns its native-or-GitHub
-/// installation (a missing native package must not fail the whole batch).
+/// Essential and optional package lists for the batch install. `lsd` and
+/// `gh` are excluded from both because `install_lsd()` and `install_gh_cli()`
+/// own their native-or-official-repository installation (a missing native
+/// package must not fail the whole batch).
 pub fn essential_package_lists(settings: &Settings) -> (Vec<String>, Vec<String>) {
     let mut required: Vec<String> = Vec::new();
     let mut optional: Vec<String> = Vec::new();
     for item in crate::pkglist::parse_selected(&settings.packages) {
-        if item == "lsd" {
+        if item == "lsd" || item == "gh" {
             continue;
         }
         if item == "btop" {
@@ -121,12 +122,98 @@ pub fn essential_package_lists(settings: &Settings) -> (Vec<String>, Vec<String>
     }
     for item in settings.extra_packages.replace(',', " ").split_whitespace() {
         let item = item.trim();
-        if item.is_empty() || item == "lsd" {
+        if item.is_empty() || item == "lsd" || item == "gh" {
             continue;
         }
         required.push(item.to_string());
     }
     (required, optional)
+}
+
+/// Whether `gh` was requested through the package checklist or extra packages.
+pub fn gh_requested(ctx: &Ctx) -> bool {
+    let selected = crate::pkglist::parse_selected(&ctx.settings.packages);
+    let in_extra = ctx
+        .settings
+        .extra_packages
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .any(|token| token.trim() == "gh");
+    selected.contains("gh") || in_extra
+}
+
+pub const GH_APT_KEYRING_PATH: &str = "/etc/apt/keyrings/githubcli-archive-keyring.gpg";
+pub const GH_APT_KEY_URL: &str = "https://cli.github.com/packages/githubcli-archive-keyring.gpg";
+pub const GH_APT_SOURCE_PATH: &str = "/etc/apt/sources.list.d/github-cli.list";
+pub const GH_APT_REPO_URL: &str = "https://cli.github.com/packages";
+pub const GH_RPM_REPO_URL: &str = "https://cli.github.com/packages/rpm/gh-cli.repo";
+pub const GH_RPM_REPO_PATH: &str = "/etc/yum.repos.d/gh-cli.repo";
+
+fn gh_apt_source_line(arch: &str) -> String {
+    let arch_part = match arch {
+        "amd64" | "arm64" => format!("arch={},", arch),
+        _ => String::new(),
+    };
+    format!(
+        "deb [{}signed-by={}] {} stable main\n",
+        arch_part, GH_APT_KEYRING_PATH, GH_APT_REPO_URL
+    )
+}
+
+/// Configure the official GitHub CLI repository and install `gh` through the
+/// system package manager. Never downloads raw binary releases.
+pub fn install_gh_cli(ctx: &mut Ctx) -> Result<()> {
+    if crate::sys::cmd::have("gh") {
+        ctx.log.ok("GitHub CLI (gh) already installed");
+        return Ok(());
+    }
+    if ctx.dry_run {
+        ctx.log
+            .info("[dry-run] would configure the official GitHub CLI repository and install gh");
+        return Ok(());
+    }
+    ctx.log
+        .info("Installing GitHub CLI (gh) from the official repository");
+    if ctx.env.os_family == "debian" {
+        let key = http::download_bytes(GH_APT_KEY_URL, None)
+            .map_err(|e| anyhow!("Could not download the GitHub CLI repository key: {}", e))?;
+        let keyring = Path::new(GH_APT_KEYRING_PATH);
+        if let Some(parent) = keyring.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let existed = keyring.exists();
+        fs::write(keyring, &key)?;
+        crate::sys::files::set_mode(keyring, 0o644)?;
+        let _ = crate::sys::files::selinux_relabel(keyring);
+        if !existed {
+            ctx.record_created_path(GH_APT_KEYRING_PATH);
+        }
+        ctx.write_config_file(
+            GH_APT_SOURCE_PATH,
+            0o644,
+            &gh_apt_source_line(&ctx.env.arch),
+        );
+        pm_refresh_force(ctx)?;
+    } else {
+        let added = ctx.run_cmd(
+            "Add official GitHub CLI repository",
+            &["dnf", "config-manager", "--add-repo", GH_RPM_REPO_URL],
+        );
+        if added.is_err() {
+            ctx.log
+                .warn("dnf config-manager --add-repo failed; writing gh-cli.repo directly");
+            let repo_text = http::get_text(GH_RPM_REPO_URL, None)
+                .map_err(|e| anyhow!("Could not download the GitHub CLI repository file: {}", e))?;
+            ctx.write_config_file(GH_RPM_REPO_PATH, 0o644, &repo_text);
+        }
+        pm_refresh_force(ctx)?;
+    }
+    pm_install(ctx, &["gh".to_string()])?;
+    if !crate::sys::cmd::have("gh") {
+        bail!("gh package installed but binary not found on PATH");
+    }
+    ctx.log
+        .ok("Installed GitHub CLI (gh) from the official repository");
+    Ok(())
 }
 
 fn install_essentials(ctx: &mut Ctx) -> Result<()> {
@@ -560,6 +647,15 @@ pub fn run(ctx: &mut Ctx) -> Result<()> {
     if let Err(e) = install_essentials(ctx) {
         failed = Some(e);
     }
+    if gh_requested(ctx) {
+        if let Err(e) = install_gh_cli(ctx) {
+            ctx.log
+                .warn(&format!("GitHub CLI installation failed: {}", e));
+            if failed.is_none() {
+                failed = Some(e);
+            }
+        }
+    }
     if lsd_requested(ctx) {
         match install_lsd(ctx) {
             Ok(()) => {
@@ -707,14 +803,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn essential_package_lists_exclude_lsd() {
+    fn essential_package_lists_exclude_lsd_and_gh() {
         let settings = Settings {
-            packages: "curl,lsd,btop,jq".into(),
-            extra_packages: "tmux lsd".into(),
+            packages: "curl,lsd,btop,jq,gh".into(),
+            extra_packages: "tmux lsd gh".into(),
             ..Default::default()
         };
         let (required, optional) = essential_package_lists(&settings);
         assert!(!required.iter().any(|p| p == "lsd"), "{:?}", required);
+        assert!(!required.iter().any(|p| p == "gh"), "{:?}", required);
         assert!(required.contains(&"curl".to_string()));
         assert!(required.contains(&"jq".to_string()));
         assert!(required.contains(&"tmux".to_string()));
@@ -722,8 +819,91 @@ mod tests {
         // lsd still installs through install_lsd when selected.
         let ctx = Ctx::new(settings, false, true, false);
         assert!(lsd_requested(&ctx));
-        let no_lsd = Settings::default();
-        assert!(!lsd_requested(&Ctx::new(no_lsd, false, true, false)));
+        assert!(gh_requested(&ctx));
+        let no_lsd = Settings {
+            packages: "curl,jq".into(),
+            extra_packages: String::new(),
+            install_lsd: "0".into(),
+            ..Default::default()
+        };
+        let no_lsd_ctx = Ctx::new(no_lsd, false, true, false);
+        assert!(!lsd_requested(&no_lsd_ctx));
+        assert!(!gh_requested(&no_lsd_ctx));
+    }
+
+    #[test]
+    fn gh_cli_uses_official_repositories_and_is_dry_run_safe() {
+        assert_eq!(
+            GH_APT_KEY_URL,
+            "https://cli.github.com/packages/githubcli-archive-keyring.gpg"
+        );
+        assert_eq!(
+            GH_RPM_REPO_URL,
+            "https://cli.github.com/packages/rpm/gh-cli.repo"
+        );
+        let amd64 = gh_apt_source_line("amd64");
+        assert!(
+            amd64.starts_with(
+                "deb [arch=amd64,signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg]"
+            ),
+            "{amd64}"
+        );
+        assert!(amd64.contains("https://cli.github.com/packages stable main"));
+        let other = gh_apt_source_line("riscv64");
+        assert!(
+            other.starts_with("deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg]"),
+            "{other}"
+        );
+        // Requesting gh through packages or extra_packages triggers the helper.
+        let from_list = Settings {
+            packages: "curl,gh".into(),
+            ..Default::default()
+        };
+        assert!(gh_requested(&Ctx::new(from_list, false, true, false)));
+        let from_extra = Settings {
+            packages: "curl".into(),
+            extra_packages: "jq gh".into(),
+            ..Default::default()
+        };
+        assert!(gh_requested(&Ctx::new(from_extra, false, true, false)));
+        // Dry-run logs the planned official-repo install and performs no I/O.
+        let mut ctx = Ctx::new(
+            Settings {
+                packages: "curl,gh".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        install_gh_cli(&mut ctx).expect("dry-run gh install");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run log")).unwrap_or_default();
+        assert!(log.contains("GitHub CLI"), "{log}");
+        assert!(log.contains("gh"), "{log}");
+    }
+
+    #[test]
+    fn server_tool_package_names_are_valid_across_families() {
+        use crate::sys::pkg::map_package_name;
+        for name in [
+            "lsd",
+            "wireguard-tools",
+            "certbot",
+            "fail2ban",
+            "tuned",
+            "smartmontools",
+            "nano",
+            "bash-completion",
+            "ca-certificates",
+        ] {
+            assert_eq!(map_package_name("debian", name), name, "{name}");
+            assert_eq!(map_package_name("rhel", name), name, "{name}");
+        }
+        assert_eq!(map_package_name("debian", "gnupg"), "gnupg");
+        assert_eq!(map_package_name("rhel", "gnupg"), "gnupg2");
+        assert_eq!(map_package_name("rhel", "dnsutils"), "bind-utils");
+        assert_eq!(map_package_name("rhel", "iproute2"), "iproute");
     }
 
     #[test]
