@@ -45,24 +45,22 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 
 ## Current Baseline & Last 3-5 Changes
 
-- `Cargo.toml` version: `0.6.0-pre.29`.
-- Live `HEAD`: `main`; working tree clean.
-- Latest tag: `v0.6.0-pre.29`.
+- `Cargo.toml` version: `0.6.0-pre.30`.
+- Live `HEAD`: `main`; reviewed commit `c2bfda9` (hardened config, firewall,
+  memory-management, package and storage safety guards).
+- Latest tag: `v0.6.0-pre.30`.
 - Last 5 commits (`git log -n 5 --oneline`, verbatim):
-  - `🔖 chore(release): bump version to 0.6.0-pre.29`
+  - `c2bfda9 harden config, firewall, memory, packages, and storage safety guards`
+  - `e1a4df3 ✨ feat(aliases): add transparent editable aliases modal and HTTPS ipp`
+  - `3a375f1 🐛 fix(containers,packages): require native podman-docker, fix lsd config compatibility, and move lsd config into Packages picker`
+  - `6c9777d 🔖 chore(release): bump version to 0.6.0-pre.29`
   - `4422be8 ✨ feat(tui): unify conflict-free global keybindings and align Packages modal hitmap`
-  - `972c276 🐛 fix(packages,ssh): fix multi-distro package detection, add Server Tools & gh CLI, and fix SSH guard disarm`
-  - `9b6f37f 🔖 chore(release): bump version to 0.6.0-pre.28`
-  - `2e03816 📸 docs(screenshots): refresh for v0.6.0-pre.28 [skip ci]`
-- New baseline highlights:
-  - Multi-distro `ca-certificates` and package detection, with `nano`, `lsd`
-    and `bash-completion` as default checklist items.
-  - Optional `Server & Feature Tools` group plus official-repository `gh` CLI.
-  - Packages modal 4-state legend/badges and click hitmap alignment.
-  - Reliable SSH rollback guard confirm/disarm plus `[c] Confirm Guard`.
-  - Global conflict-free keymap: `r` refresh/rescan, `A` apply/review,
-    `j`/`k` navigation, `d` delete/remove, `P` curated packages,
-    `T` auto-updates, and `K` guarded process kill.
+- Baseline highlights (up to `c2bfda9`):
+  - Hardened config, firewall, memory, packages and storage safety guards.
+  - Editable aliases modal with transparent management and HTTPS `ip` probes.
+  - Native `podman-docker` requirement and `lsd` configuration moved into the
+    Packages picker for cross-distro compatibility.
+  - Verified with the full `cargo test` suite (592 tests passing).
 
 ## Open Issues
 
