@@ -112,6 +112,9 @@ Global keys:
   returns to the Sidebar (`Setup` walks Tree → Modules → Sidebar, an active
   filter clears first) and `←` at the left edge returns too. `q` and `Ctrl+C`
   quit.
+- Global action keys are conflict-free across every view: `r` refreshes or
+  rescans, `A` applies or opens Review & Apply, `d` deletes/removes after
+  confirmation and `j`/`k` navigate alongside `↑`/`↓`.
 - `[i] About` in the header, `F1` and `i` toggle About and restore the previous
   page on the second press (or `Esc`). `?` opens Help and `Ctrl+K` the command
   palette. Clicking the header Target User badge or pressing `Ctrl+U` opens the
@@ -130,13 +133,14 @@ Views:
   validated five-field schedules or `@reboot|@hourly|@daily|@weekly|@monthly|@yearly`,
   `/etc/passwd` users and single-line commands): `a` creates, `e`/`Enter`
   edits in place, `t` toggles the `#` marker, `R` runs the job now on a
-  worker thread, `x` deletes after confirmation and `r` refreshes. The
+  worker thread, `d` deletes after confirmation and `r` refreshes. The
   `Timers` tab lists `systemctl list-timers --all` with `s` start/stop
   (critical units confirmed), `e` enable/disable, `R` triggers the activated
   unit (`systemctl start <activates>`) and `r` refreshes.
 - `Setup`: modules on the left, settings tree on the right. `Space` toggles or
   cycles, `Enter` edits, `←`/`→`/`c` handle groups, `/` filters, `p` presets,
-  `k` packages, `t` proxy targets, `R` resets a module, `r` opens the plan.
+  `P` packages, `t` proxy targets, `R` resets a module, `A` opens the plan
+  and `r` refreshes live host state and drift.
   The manifest persists per-module `applied` / `failed` outcomes: applied
   modules start unchecked, failed modules stay auto-queued with an inline
   failure banner and `[F] Failed` quick-select, and editing any setting
@@ -148,7 +152,7 @@ Views:
   Setup also verifies applied modules live against the host: managed files,
   packages or `/proc`/`/sys` values that differ show an amber `drift` badge
   and an amber `Out of sync with host` banner, and `[D] Drift` (or `D`)
-  selects only the out-of-sync modules so `r` can re-apply them.
+  selects only the out-of-sync modules so `A` can re-apply them.
 - `Host & Time`: hostname, timezone, locale (`/etc/locale.conf` `LANG`, written with
   `localectl set-locale` or atomically) and NTP. `Space`/`Enter` edits the
   highlighted field, `s` syncs the clock, `r` refreshes the cached values,
@@ -184,12 +188,12 @@ Views:
   state colors; `↑/↓` select, `s` starts or stops (stop is confirmed and
   never removes volumes), `R` restarts, `l` opens the log drawer
   (`logs --tail 200`) and `r` refreshes. `Images` lists Docker and Podman
-  images: `p` pulls (`<runtime> <image:tag>`), `x` removes after
+  images: `p` pulls (`<runtime> <image:tag>`), `d` removes after
   confirmation, `P` prunes DANGLING images only (`image prune -f`, never
   `-a` or volumes) after confirmation and `r` refreshes. `Runtime` shows
   Docker/Podman versions, service state, daemon and registry configuration,
   Compose plugin and `system df` disk usage, and edits the runtime settings
-  with `↑/↓`/`j/k` row navigation, `Enter`/`Space` edit/toggle, `a` apply and
+  with `↑/↓`/`j/k` row navigation, `Enter`/`Space` edit/toggle, `A` apply and
   `r` refresh; `PodmanConfigScope` selects `System`
   or `User` drop-ins with matching ownership, manifest tracking and service
   restarts, and rootless overrides are flagged with warnings/restarts in
@@ -199,26 +203,26 @@ Views:
   shows live `resolvectl status`/`statistics` (backend, upstreams, per-link
   DNS/domains, cache) and edits every `resolved.conf(5)` `[Resolve]` directive
   written to `/etc/systemd/resolved.conf.d/99-temper-dns.conf`; `↑/↓` selects a
-  field, `Enter`/`Space` edits or cycles it, `a` validates, writes and restarts
+  field, `Enter`/`Space` edits or cycles it, `A` validates, writes and restarts
   `systemd-resolved`, `P` opens provider presets (Cloudflare and Quad9 DoT,
   Google DoT, Mullvad, stub-listener disable), `m` opens the DNS mode switcher
   (`systemd-resolved` vs plain `/etc/resolv.conf`), `F` flushes the resolved
   cache and `r` refreshes. When `systemd-resolved` is inactive it falls back to
   editing `/etc/resolv.conf` (`nameserver`, `search`, `domain`, `options`).
-  The `Hosts` tab edits `/etc/hosts`: `a` adds, `Enter`/`e` edits, `x` deletes
+  The `Hosts` tab edits `/etc/hosts`: `a` adds, `Enter`/`e` edits, `d` deletes
   after confirmation (localhost entries are protected), `r` refreshes.
 - `Packages`: `Updates | Installed | Repos` sub-tabs switched with `←/→` or
   `Tab`, supporting both `apt` and `dnf` with `--dry-run` and audit on every
   mutation. `Updates` lists available upgrades (with `[SECURITY]` badges):
   `↑/↓` select, `u` upgrades one package, `U` upgrades all after confirmation,
   `a` installs a validated package name, `s` searches repositories, `v` shows
-  package info/files, `k` opens the curated packages checklist, `A` edits
+  package info/files, `P` opens the curated packages checklist, `T` edits
   automatic security updates, `E` enables EPEL on RHEL-family hosts and `r`
   refreshes the package cache.
   `Installed` lists local packages (held ones carry a `[HELD]` badge):
   `/` filters inline, `a` installs, `h` holds/unholds, `v` shows info/files,
-  `s` searches repositories, `k` opens curated packages, `A` edits automatic
-  updates, `E` enables EPEL on RHEL-family hosts, `x`
+  `s` searches repositories, `P` opens curated packages, `T` edits automatic
+  updates, `E` enables EPEL on RHEL-family hosts, `d`
   removes after confirmation (the critical-package guard refuses
   `openssh-server`, `sudo`, `systemd`, `glibc`, `libc6`, `bash`, `apt`, `dnf`,
   `rpm`, `dpkg`, `kernel` and `linux-image-*`) and `r` refreshes.
@@ -228,11 +232,11 @@ Views:
   `t` or `Space` toggles a repository enabled/disabled after confirmation,
   `v`/`Enter` views the raw stanza or source file in a read-only modal, `a`
   adds a repository (`<filename> | deb …` on APT, `<id> | <baseurl> [| <name>]`
-  or an `https://…/file.repo` URL on DNF), `x` removes it after confirmation
+  or an `https://…/file.repo` URL on DNF), `d` removes it after confirmation
   (protected system repositories are refused), `o` cycles the sort column, `O`
   flips the sort direction and `r` refreshes. Every repository mutation is
   atomic, honors `--dry-run` and is audited.
-  The curated package checklist (`k`) shows a one-line legend
+  The curated package checklist (`P`) shows a one-line legend
   (`Checked = ensured on Apply & saved in preset · [installed] on host · [to install] pending`)
   and four clear row states: selected+installed (green `[✓]`/`[installed]`),
   selected+missing (amber `[✓]`/`[to install]`), unselected+installed (dim
@@ -285,7 +289,7 @@ Views:
   `PerSourcePenaltyExemptList` on OpenSSH >= 9.8; the top strip shows sshd
   state, `$SSH_CLIENT` and the rollback guard, and edits mark amber
   `● unsaved changes`. `↑/↓` select, `Enter`/`Space` edits or cycles enums,
-  `t` runs `sshd -t`, `a` applies safely (validates, refuses or confirms
+  `t` runs `sshd -t`, `A` applies safely (validates, refuses or confirms
   `PasswordAuthentication=no` without `authorized_keys`, writes
   `/etc/ssh/sshd_config.d/99-temper-hardening.conf` mode `0600`, updates the
   `ssh.socket` drop-in when the port changes, pre-opens active ufw/firewalld,
@@ -297,7 +301,8 @@ Views:
   SSH client), `u` unbans the selected IP after confirmation and `r`
   refreshes. `Config` is the live parity menu for fail2ban settings (enable,
   backend, banaction, bantime, findtime, maxretry, ignoreip and SSH client
-  trust) with row navigation and `Enter`/`Space` edit/toggle, `r` refresh.
+  trust) with row navigation and `Enter`/`Space` edit/toggle, `A` apply &
+  reload and `r` refresh.
   Every action honors `--dry-run` and is recorded in the audit trail.
 - `SELinux/MAC`: dynamic sidebar label (`SELinux` or `AppArmor`) with unified
   pane chrome. SELinux shows `Status | Booleans | Ports | Denials`; AppArmor
@@ -312,15 +317,15 @@ Views:
   traffic: `s` brings it up/down after confirmation (loopback and the
   SSH-carrying interface are refused), `a`/`d` add or delete an address (the
   SSH/loopback guards apply) and `r` refreshes. `Routes` lists IPv4+IPv6
-  routes: `a` adds `<dest_cidr> via <gw> [dev <iface>]`, `x` deletes after
+  routes: `a` adds `<dest_cidr> via <gw> [dev <iface>]`, `d` deletes after
   confirmation (the default route is refused while connected over SSH) and
   `r` refreshes. `ARP` lists neighbours: `f` flushes STALE entries after
   confirmation and `r` refreshes. All writes honour `--dry-run` and are
   audited.
 - `Ports`: `Listening | Connections` sub-tabs showing `PORT PROTO BIND PROCESS
-  CONTAINER FIREWALL`; `a` allows, `x` blocks/removes, `k` kills (all
-  guarded), `b` bans a remote IP on Connections, `o`/`O` cycle/flip sorting
-  and `r` refreshes.
+  CONTAINER FIREWALL`; `j`/`k` navigate, `a` allows, `d` blocks/removes, `K`
+  kills (all guarded), `b` bans a remote IP on Connections, `o`/`O`
+  cycle/flip sorting and `r` refreshes.
 - `Logs`: two-column browser. Priority sources (SSH/auth, kernel/OOM,
   firewall/fail2ban, temper/audit) are pinned above discovered services,
   containers and the full journal. `↑/↓` chooses a source, `Tab`/`→` enters the
@@ -336,20 +341,21 @@ Views:
   source and days left, plus a certbot status line (installed, renewal timer).
   `I` installs certbot when missing, `p` probes a live host (5s timeout), `n` issues a certificate
   (`<domains> | <email> | <standalone|nginx|apache|/webroot>`), `R` renews,
-  `x` deletes the selected Let's Encrypt certificate after confirmation and
+  `d` deletes the selected Let's Encrypt certificate after confirmation and
   `r` rescans. Certificate mutations honour `--dry-run` and are audited.
 - `VPN`: `Interfaces | Peers | Tunnels` sub-tabs switched with `←/→` or
-  `Tab`. `Interfaces` shows WireGuard interfaces, `Peers` lists selectable
-  WireGuard peers (handshake age, transfer), and `Tunnels` shows tunnel
+  `Tab`. `Interfaces` shows WireGuard interfaces (`d` deletes one after
+  confirmation), `Peers` lists selectable WireGuard peers (handshake age,
+  transfer), and `Tunnels` shows tunnel
   interfaces (including custom names with `tun_flags`) plus VPN services.
   `↑/↓` selects a peer, `a` adds one
-  (`<iface> | <pubkey> | <allowed_ips> [| <endpoint>]`), `x` removes it after
+  (`<iface> | <pubkey> | <allowed_ips> [| <endpoint>]`), `d` removes it after
   confirmation, `g` generates a one-shot keypair (public + private shown once,
   never logged), `s` brings the interface up/down after confirmation (the
   SSH-carrying interface is refused), `r` refreshes and the wheel scrolls.
 - `Revert`: `↑/↓`/`j/k` select modules, `Space` toggles the highlighted item,
-  `a`/`n` select all/none, `p` toggles package purge, `r` reviews the revert
-  plan and `u` starts a full uninstall.
+  `a`/`n` select all/none, `p` toggles package purge, `A` reviews the revert
+  plan, `r` refreshes and `u` starts a full uninstall.
 - `Import / Export`: `n` edits the preset name, `1`/`2`/`3` or `f` switch
   JSON / curl+env / curl+base64, `t` opts into secrets, `c` copies via OSC 52,
   `w` saves a file and `p` imports (with a diff preview before applying).
@@ -478,7 +484,7 @@ are never deleted automatically.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TEMPER_PACKAGES` | `curl,wget,git,rsync,unzip,ca-certificates,gnupg,iproute2,zstd,htop,btop,ncdu,mtr,dnsutils,lsof,tcpdump,jq,tmux,nano,lsd,bash-completion` | Essentials list (mapped per distro; `btop` best-effort). A failed batch is retried package by package. The Setup `k` checklist edits this same comma-separated value; unknown/custom package names are preserved. The opt-in `Server & Feature Tools` group adds `wireguard-tools`, `certbot`, `fail2ban`, `tuned`, `smartmontools` and `gh`; `gh` is installed only from the official GitHub CLI repository (APT keyring/source or DNF `gh-cli.repo`, never a raw GitHub binary download), and `lsd` uses the native package when compatible or the existing SHA-256-verified release fallback. |
+| `TEMPER_PACKAGES` | `curl,wget,git,rsync,unzip,ca-certificates,gnupg,iproute2,zstd,htop,btop,ncdu,mtr,dnsutils,lsof,tcpdump,jq,tmux,nano,lsd,bash-completion` | Essentials list (mapped per distro; `btop` best-effort). A failed batch is retried package by package. The Setup `P` checklist edits this same comma-separated value; unknown/custom package names are preserved. The opt-in `Server & Feature Tools` group adds `wireguard-tools`, `certbot`, `fail2ban`, `tuned`, `smartmontools` and `gh`; `gh` is installed only from the official GitHub CLI repository (APT keyring/source or DNF `gh-cli.repo`, never a raw GitHub binary download), and `lsd` uses the native package when compatible or the existing SHA-256-verified release fallback. |
 | `TEMPER_INSTALL_LSD` | `0` | Legacy flag kept for old configs/presets (`1` still requests lsd); `lsd` is normally selected as a default item in the Packages checklist. |
 | `TEMPER_LSD_CUSTOM_CONFIG` | `1` | Deploy temper's default `config.yaml` and user symlinks when `lsd` is installed (`0` skips). |
 | `TEMPER_LSD_VERSION` | `latest` | Legacy: `latest` or a pinned release tag for the verified GitHub fallback binary. |

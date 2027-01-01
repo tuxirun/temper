@@ -381,7 +381,7 @@ fn render_dns(frame: &mut Frame, area: Rect, app: &mut App) {
             chunks[1],
             app,
             &[
-                ("[a] Apply & Restart", "a"),
+                ("[A] Apply & Restart", "A"),
                 ("[P] Presets", "P"),
                 ("[m] Switch Mode", "m"),
                 ("[F] Flush Cache", "F"),
@@ -394,7 +394,7 @@ fn render_dns(frame: &mut Frame, area: Rect, app: &mut App) {
             chunks[1],
             app,
             &[
-                ("[a] Apply", "a"),
+                ("[A] Apply", "A"),
                 ("[P] Presets", "P"),
                 ("[m] Switch Mode", "m"),
                 ("[r] Refresh", "r"),
@@ -504,7 +504,7 @@ fn render_hosts(frame: &mut Frame, area: Rect, app: &mut App) {
         &[
             ("[a] Add host", "a"),
             ("[e] Edit", "e"),
-            ("[x] Delete", "x"),
+            ("[d] Delete", "d"),
             ("[r] Refresh", "r"),
         ],
     );

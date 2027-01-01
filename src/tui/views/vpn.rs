@@ -253,7 +253,7 @@ fn render_interfaces(frame: &mut Frame, area: Rect, app: &mut App) {
                 ("[s] Up/Down", "s"),
                 ("[E] Boot", "E"),
                 ("[v] View", "v"),
-                ("[x] Del", "x"),
+                ("[d] Del", "d"),
                 ("[r] Refresh", "r"),
             ],
         );
@@ -463,7 +463,7 @@ fn render_peers(frame: &mut Frame, area: Rect, app: &mut App) {
                 ("[a] Add peer", "a"),
                 ("[e] Edit", "e"),
                 ("[c] Client cfg", "c"),
-                ("[x] Remove", "x"),
+                ("[d] Remove", "d"),
                 ("[g] Gen key", "g"),
                 ("[r] Refresh", "r"),
             ],

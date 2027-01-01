@@ -595,7 +595,7 @@ fn action_entries(app: &App) -> Vec<(&'static str, &'static str)> {
         2 if app.mac_kind == crate::mac::MacKind::AppArmor => vec![("[r] Refresh", "r")],
         2 => vec![
             ("[a] Add port", "a"),
-            ("[x] Delete port", "x"),
+            ("[d] Delete port", "d"),
             ("[/] Filter", "/"),
             ("[r] Refresh", "r"),
         ],

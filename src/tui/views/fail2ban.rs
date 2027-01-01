@@ -437,7 +437,7 @@ fn render_config(frame: &mut Frame, area: Rect, app: &mut App) {
         app,
         &[
             ("[Enter] Edit", "Enter"),
-            ("[a] Apply & Reload", "a"),
+            ("[A] Apply & Reload", "A"),
             ("[g] Ignore SSH IP", "g"),
             ("[r] Reload", "r"),
         ],

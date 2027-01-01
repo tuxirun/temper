@@ -380,7 +380,7 @@ fn render_routes_tab(frame: &mut Frame, area: Rect, app: &mut App) {
         app,
         &[
             ("[a] Add route", "a"),
-            ("[x] Delete", "x"),
+            ("[d] Delete", "d"),
             ("[r] Refresh", "r"),
         ],
     );

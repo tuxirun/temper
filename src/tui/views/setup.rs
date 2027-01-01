@@ -481,16 +481,16 @@ fn render_tree(frame: &mut Frame, area: Rect, app: &mut App) {
             let err = err.trim();
             let glyph = if app.glyphs.utf8 { "✗" } else { "x" };
             let message = if err.is_empty() {
-                format!("{glyph} Last run failed — press [r] to retry")
+                format!("{glyph} Last run failed — press [A] to retry")
             } else {
-                format!("{glyph} Last run failed: {err} — press [r] to retry")
+                format!("{glyph} Last run failed: {err} — press [A] to retry")
             };
             Some((message, fg(theme::ERR).add_modifier(Modifier::BOLD)))
         }
         ModuleState::OutOfSync(reasons) => {
             let glyph = if app.glyphs.utf8 { "⚠" } else { "!" };
             let message = format!(
-                "{glyph} Out of sync with host: {} — press [D] or [Space] then [r] to apply",
+                "{glyph} Out of sync with host: {} — press [D] or [Space] then [A] to apply",
                 reasons.join("; ")
             );
             Some((message, fg(theme::WARN).add_modifier(Modifier::BOLD)))
@@ -621,12 +621,17 @@ fn render_setup_actions(frame: &mut Frame, area: Rect, app: &mut App) {
     let count = app.selection_count();
     let mut entries: Vec<(String, Style, HitAction)> = vec![
         (
-            format!("[r] Review & Apply ({})", count),
+            format!("[A] Review & Apply ({})", count),
             if count > 0 {
                 theme::ok()
             } else {
                 theme::muted()
             },
+            HitAction::FooterKey("A".into()),
+        ),
+        (
+            "[r] Refresh".to_string(),
+            theme::accent(),
             HitAction::FooterKey("r".into()),
         ),
         (
@@ -635,7 +640,7 @@ fn render_setup_actions(frame: &mut Frame, area: Rect, app: &mut App) {
             HitAction::OpenPresets,
         ),
         (
-            "[k] Packages".to_string(),
+            "[P] Packages".to_string(),
             theme::accent(),
             HitAction::OpenPackages,
         ),

@@ -1377,7 +1377,7 @@ mod tests {
         });
         app.dns_hosts.resolv.nameservers = vec!["1.1.1.1".into()];
         let text = frame_text(&mut app, 110, 30);
-        assert!(text.contains("[a] Apply"), "{text}");
+        assert!(text.contains("[A] Apply"), "{text}");
         assert!(!text.contains("Apply & Restart"), "{text}");
         assert!(text.contains("● unsaved changes"), "{text}");
 
@@ -1575,7 +1575,7 @@ mod tests {
         app.ssh_view.loaded = load.config.clone();
         app.ssh_view.load = Some(load);
         let text = frame_text(&mut app, 110, 30);
-        assert!(text.contains("[a] Apply Safely"), "{text}");
+        assert!(text.contains("[A] Apply Safely"), "{text}");
         assert!(text.contains("2222"), "{text}");
         assert!(!text.contains("● unsaved changes"), "{text}");
         assert!(!text.contains('…'), "{text}");
@@ -1646,7 +1646,7 @@ mod tests {
         assert!(text.contains("[h] Unhold"), "{text}");
         assert!(text.contains("[v] Info"), "{text}");
         assert!(text.contains("[s] Search"), "{text}");
-        assert!(text.contains("[x] Del"), "{text}");
+        assert!(text.contains("[d] Del"), "{text}");
         assert!(text.contains("[r] Ref"), "{text}");
         assert!(!text.contains('…'), "{text}");
 
@@ -2596,8 +2596,9 @@ mod tests {
         let rows = frame_lines(&mut app, 110, 30);
         let bar = rows
             .iter()
-            .find(|row| row.contains("[r] Revert"))
+            .find(|row| row.contains("[A] Review & Revert"))
             .unwrap_or_else(|| panic!("no revert action bar in {:?}", rows));
+        assert!(bar.contains("[r] Refresh"), "{bar}");
         assert!(bar.contains("[u] Uninstall"), "{bar}");
         assert!(bar.contains("[p] Purge packages"), "{bar}");
         assert!(!bar.contains("[Space] Toggle"), "{bar}");
@@ -3307,32 +3308,77 @@ mod tests {
 
     #[test]
     fn setup_action_bar_and_preset_flow_open_the_plan() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let mut app = test_app();
         app.switch_section(app::Section::Setup);
         let text = frame_text(&mut app, 120, 30);
         for needle in [
-            "[r] Review & Apply (",
+            "[A] Review & Apply (",
+            "[r] Refresh",
             "[p] Presets",
-            "[k] Packages",
+            "[P] Packages",
             "[/] Filter",
             "[R] Reset",
         ] {
             assert!(text.contains(needle), "{needle}: {text}");
         }
-        app.handle_key(crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('p'),
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        assert!(matches!(app.overlay, Some(app::Overlay::Presets(_))));
-        app.handle_key(crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('r'),
-            crossterm::event::KeyModifiers::NONE,
-        ));
+
+        // `r` refreshes live host state and drift without opening the plan.
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert!(app.overlay.is_none(), "{:?}", app.overlay);
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.as_str()),
+            Some("Refreshed host state")
+        );
+
+        // `A` opens Review & Apply.
+        app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE));
         assert!(
             matches!(app.overlay, Some(app::Overlay::Plan(_))),
-            "preset r must go straight to the plan: {:?}",
+            "A must open the plan: {:?}",
             app.overlay
         );
+        app.overlay = None;
+
+        // `P` opens the Packages modal.
+        app.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        assert!(
+            matches!(app.overlay, Some(app::Overlay::Packages(_))),
+            "P must open packages: {:?}",
+            app.overlay
+        );
+        app.overlay = None;
+
+        // Presets: `p` opens the picker, `A` loads & applies straight to the plan.
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(matches!(app.overlay, Some(app::Overlay::Presets(_))));
+        app.handle_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE));
+        assert!(
+            matches!(app.overlay, Some(app::Overlay::Plan(_))),
+            "preset A must go straight to the plan: {:?}",
+            app.overlay
+        );
+        app.overlay = None;
+
+        // j/k navigate the module list and the settings tree.
+        app.setup.focus = app::Focus::Modules;
+        let visible = app.visible_modules();
+        app.setup.module_idx = visible[0];
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        if visible.len() > 1 {
+            assert_eq!(app.setup.module_idx, visible[1]);
+            app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+            assert_eq!(app.setup.module_idx, visible[0]);
+        }
+        app.setup.focus = app::Focus::Tree;
+        app.setup.selected_row = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        let row_after_j = app.setup.selected_row;
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        if row_after_j > 0 {
+            assert_eq!(app.setup.selected_row, 0);
+        }
     }
 
     #[test]
@@ -3472,7 +3518,7 @@ mod tests {
             "[t] Toggle",
             "[v] View",
             "[a] Add",
-            "[x] Remove",
+            "[d] Remove",
             "[o] Sort",
             "[r] Ref",
         ] {
@@ -3505,7 +3551,7 @@ mod tests {
         // A protected repo refuses removal with a warning, no confirmation.
         app.packages.repo_selected = 0;
         app.handle_key(crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyCode::Char('d'),
             crossterm::event::KeyModifiers::NONE,
         ));
         assert!(app.overlay.is_none(), "{:?}", app.overlay);
@@ -3521,7 +3567,7 @@ mod tests {
         // A third-party repo opens the remove confirmation.
         app.packages.repo_selected = 1;
         app.handle_key(crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('x'),
+            crossterm::event::KeyCode::Char('d'),
             crossterm::event::KeyModifiers::NONE,
         ));
         match &app.overlay {
@@ -3888,7 +3934,7 @@ mod tests {
         let text = frame_text(&mut app, 120, 30);
         assert!(text.contains("99-temper.local"), "{text}");
         assert!(text.contains("Backend"), "{text}");
-        assert!(text.contains("[a] Apply & Reload"), "{text}");
+        assert!(text.contains("[A] Apply & Reload"), "{text}");
         assert!(text.contains("[g] Ignore SSH IP"), "{text}");
         assert!(!text.contains("[i] Ignore SSH IP"), "{text}");
     }
@@ -4006,8 +4052,8 @@ mod tests {
         app.switch_section(app::Section::Packages);
         app.set_active_sub(0);
         let text = frame_text(&mut app, 160, 30);
-        assert!(text.contains("[k] Curated"), "{text}");
-        assert!(text.contains("[A] Auto"), "{text}");
+        assert!(text.contains("[P] Curated"), "{text}");
+        assert!(text.contains("[T] Auto"), "{text}");
         // Fedora never gets the EPEL action; RHEL-family non-Fedora does.
         app.env.os_family = "rhel".into();
         app.env.os_id = "fedora".into();
@@ -4475,7 +4521,7 @@ mod tests {
         assert_eq!(fg_at(&buffer, &text, "[D] Drift"), crate::tui::theme::WARN);
         assert!(
             text.contains(
-                "Out of sync with host: profile missing — press [D] or [Space] then [r] to apply"
+                "Out of sync with host: profile missing — press [D] or [Space] then [A] to apply"
             ),
             "{text}"
         );
@@ -5374,7 +5420,7 @@ mod tests {
         app.switch_section(app::Section::Packages);
         for sub in [0usize, 1] {
             app.packages_sub = sub;
-            app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+            app.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
             match &app.overlay {
                 Some(app::Overlay::Packages(modal)) => {
                     assert!(modal.install_on_confirm, "sub {sub}")
@@ -5382,10 +5428,65 @@ mod tests {
                 other => panic!("sub {sub}: expected packages overlay, got {other:?}"),
             }
             app.overlay = None;
+            // Lowercase `k` is now strictly Up navigation, never curated.
+            app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+            assert!(app.overlay.is_none(), "sub {sub}: {:?}", app.overlay);
         }
         app.packages_sub = 2;
-        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        app.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
         assert!(app.overlay.is_none(), "{:?}", app.overlay);
+
+        // j/k navigate Updates, Installed and Repos.
+        app.packages_sub = 0;
+        app.packages.updates = vec![
+            crate::packages::UpdatePkg {
+                name: "curl".into(),
+                ..Default::default()
+            },
+            crate::packages::UpdatePkg {
+                name: "git".into(),
+                ..Default::default()
+            },
+        ];
+        app.packages.update_selected = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.packages.update_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.packages.update_selected, 0);
+
+        app.packages_sub = 1;
+        app.packages.installed = vec![
+            crate::packages::InstalledPkg {
+                name: "curl".into(),
+                ..Default::default()
+            },
+            crate::packages::InstalledPkg {
+                name: "git".into(),
+                ..Default::default()
+            },
+        ];
+        app.packages.installed_selected = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.packages.installed_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.packages.installed_selected, 0);
+
+        app.packages_sub = 2;
+        app.packages.repos = vec![
+            crate::packages::RepoEntry {
+                name: "one".into(),
+                ..Default::default()
+            },
+            crate::packages::RepoEntry {
+                name: "two".into(),
+                ..Default::default()
+            },
+        ];
+        app.packages.repo_selected = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.packages.repo_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.packages.repo_selected, 0);
     }
 
     #[test]
@@ -5423,7 +5524,7 @@ mod tests {
         let text = lines.join("\n");
         for needle in [
             "[Enter] Edit",
-            "[a] Apply",
+            "[A] Apply",
             "[r] Refresh",
             "Editable settings",
             "Podman config scope",
@@ -7366,7 +7467,7 @@ mod tests {
         let text = frame_text(&mut app, 100, 24);
         assert!(text.contains("Collecting network data"), "{text}");
 
-        // j/k navigation in Ports respects the subview guard and keeps k as kill.
+        // j/k always navigate Ports; K triggers the guarded kill confirmation.
         app.switch_section(app::Section::Ports);
         app.network.rx = None;
         app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
@@ -7396,7 +7497,15 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
         assert_eq!(app.network.selected, 1);
         app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
-        assert_eq!(app.network.selected, 1);
+        assert_eq!(app.network.selected, 0);
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => {
+                assert!(matches!(modal.action, app::ConfirmAction::PortKill))
+            }
+            other => panic!("expected kill confirmation, got {other:?}"),
+        }
     }
 
     #[test]
@@ -7411,16 +7520,42 @@ mod tests {
             .join(" ");
         let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
         for needle in [
+            "r Refresh / rescan the current view",
+            "A Apply / Review & Apply where the view supports it",
+            "j / k Down / Up navigation",
+            "d Delete / remove the selected resource",
             "m switch mode",
-            "k curated",
-            "A auto-updates",
+            "P curated",
+            "T auto-updates",
             "E EPEL (RHEL)",
+            "A apply safely",
+            "A apply & reload",
+            "A review selected",
+            "d delete port",
+            "d remove",
+            "K kill (guarded)",
             "s services quick-picker",
             "P ping",
             "D Select only out-of-sync modules",
             "F Select only failed modules",
         ] {
             assert!(normalized.contains(needle), "missing `{needle}` in help");
+        }
+        for stale in [
+            "k curated",
+            "A auto-updates",
+            "a apply safely",
+            "a apply & reload",
+            "x delete",
+            "x remove",
+            "x block",
+            "r review selected",
+            "r loads & applies",
+        ] {
+            assert!(
+                !normalized.contains(stale),
+                "stale `{stale}` remains in help"
+            );
         }
     }
 
@@ -7572,5 +7707,321 @@ mod tests {
             !dimmed_for(&settings),
             "reboot time must be active when auto reboot is on"
         );
+    }
+
+    #[test]
+    fn packages_modal_legend_and_row_hitmap_align() {
+        let mut app = test_app();
+        app.switch_section(app::Section::Setup);
+        app.overlay = Some(app::Overlay::Packages(app::PackagesModal::open(
+            &app.settings.packages,
+        )));
+        let lines = frame_lines(&mut app, 120, 34);
+        let legend_y = lines
+            .iter()
+            .position(|line| line.contains("Checked = ensured on Apply"))
+            .unwrap_or_else(|| panic!("packages legend missing: {:?}", lines));
+        let group_y = lines
+            .iter()
+            .position(|line| line.contains("Core & Transfer"))
+            .unwrap_or_else(|| panic!("first package group missing: {:?}", lines));
+        assert_eq!(
+            group_y,
+            legend_y + 1,
+            "legend must occupy its own line above the rows"
+        );
+        let x = char_pos(&lines[group_y], "Core & Transfer");
+        assert_eq!(
+            app.hitmap.hit(x as u16, group_y as u16),
+            Some(&crate::tui::hitmap::HitAction::PackageRow(0)),
+            "row hitmap must follow the +1 legend offset"
+        );
+        // The next visual line is the first item row (row index 1).
+        let item_y = group_y + 1;
+        let item_x = char_pos(&lines[item_y], "curl");
+        assert_eq!(
+            app.hitmap.hit(item_x as u16, item_y as u16),
+            Some(&crate::tui::hitmap::HitAction::PackageRow(1)),
+            "item hitmap must align with the rendered row"
+        );
+    }
+
+    #[test]
+    fn unified_apply_keys_route_to_each_backend() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use KeyCode::Char;
+
+        // SSH > Config: lowercase `a` is inert, `A` applies safely.
+        let mut app = test_app();
+        app.switch_section(app::Section::Ssh);
+        let cfg = crate::sshcfg::SshConfig::default();
+        let load = crate::sshcfg::SshConfigLoad {
+            config: cfg.clone(),
+            effective: true,
+            penalty_supported: true,
+            active: true,
+            ssh_client: None,
+            guard_active: false,
+            has_authorized_keys: true,
+        };
+        app.ssh_view.draft = cfg.clone();
+        app.ssh_view.loaded = cfg;
+        app.ssh_view.load = Some(load);
+        app.ssh_view.apply_rx = None;
+        app.ssh_view.apply_force = false;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(Char('a'), KeyModifiers::NONE));
+        assert!(
+            app.ssh_view.apply_rx.is_none(),
+            "lowercase a must not apply"
+        );
+        app.handle_key(KeyEvent::new(Char('A'), KeyModifiers::NONE));
+        assert!(
+            app.ssh_view.apply_rx.is_some(),
+            "A must start the SSH apply worker"
+        );
+
+        // DNS: `A` validates/applies and reports success.
+        let mut app = test_app();
+        app.switch_section(app::Section::DnsHosts);
+        app.dns_sub = 0;
+        app.dns_hosts.snapshot = Some(crate::dns::DnsSnapshot {
+            resolved_active: false,
+            backend: "/etc/resolv.conf".into(),
+            ..Default::default()
+        });
+        app.dns_hosts.resolv.nameservers = vec!["1.1.1.1".into()];
+        app.overlay = None;
+        app.status = None;
+        app.handle_key(KeyEvent::new(Char('A'), KeyModifiers::NONE));
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.as_str()),
+            Some("DNS configuration applied")
+        );
+
+        // Fail2ban > Config: `A` starts applying and reloading.
+        let mut app = test_app();
+        app.switch_section(app::Section::Fail2ban);
+        app.fail2ban_sub = 1;
+        app.fail2ban.action_rx = None;
+        app.handle_key(KeyEvent::new(Char('A'), KeyModifiers::NONE));
+        assert!(
+            app.fail2ban.action_rx.is_some(),
+            "A must start the fail2ban config apply"
+        );
+
+        // Containers > Runtime: `A` applies runtime settings.
+        let mut app = test_app();
+        app.switch_section(app::Section::Containers);
+        app.containers_sub = 3;
+        app.containers.action_rx = None;
+        app.status = None;
+        app.handle_key(KeyEvent::new(Char('A'), KeyModifiers::NONE));
+        assert!(
+            app.status
+                .as_ref()
+                .map(|s| s.text.contains("Applying container runtime settings"))
+                .unwrap_or(false),
+            "{:?}",
+            app.status
+        );
+
+        // Revert: `A` opens the review confirmation, `r` only refreshes.
+        let mut app = test_app();
+        app.switch_section(app::Section::Revert);
+        app.revert.selected = [false; 9];
+        app.revert.selected[0] = true;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(Char('A'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => {
+                assert!(matches!(modal.action, app::ConfirmAction::RevertSelected))
+            }
+            other => panic!("expected revert review confirmation, got {other:?}"),
+        }
+        app.overlay = None;
+        app.status = None;
+        app.handle_key(KeyEvent::new(Char('r'), KeyModifiers::NONE));
+        assert!(app.overlay.is_none(), "{:?}", app.overlay);
+        assert_eq!(
+            app.status.as_ref().map(|s| s.text.as_str()),
+            Some("Refreshed revert state")
+        );
+    }
+
+    #[test]
+    fn unified_delete_keys_open_confirmations() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        // Packages > Installed: `d` removes.
+        let mut app = test_app();
+        app.switch_section(app::Section::Packages);
+        app.packages_sub = 1;
+        app.packages.filter_editing = false;
+        app.packages.filter.clear();
+        app.packages.installed = vec![crate::packages::InstalledPkg {
+            name: "htop".into(),
+            version: "3.3".into(),
+            ..Default::default()
+        }];
+        app.packages.installed_selected = 0;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => assert_eq!(
+                modal.action,
+                app::ConfirmAction::PackagesRemove {
+                    name: "htop".into()
+                }
+            ),
+            other => panic!("expected package remove confirmation, got {other:?}"),
+        }
+
+        // Certs: `d` deletes a Let's Encrypt certificate.
+        let mut app = test_app();
+        app.switch_section(app::Section::Certs);
+        app.ssl_view.certs = vec![crate::ssl::CertInfo {
+            subject_cn: "example.com".into(),
+            issuer_cn: "Let's Encrypt".into(),
+            sans: Vec::new(),
+            not_before: None,
+            not_after: None,
+            days_left: 30,
+            urgency: crate::ssl::Urgency::Ok,
+            source: "/etc/letsencrypt/live/example.com/fullchain.pem".into(),
+            verified: None,
+        }];
+        app.ssl_view.selected = 0;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => assert_eq!(
+                modal.action,
+                app::ConfirmAction::CertbotDelete {
+                    name: "example.com".into()
+                }
+            ),
+            other => panic!("expected certbot delete confirmation, got {other:?}"),
+        }
+
+        // VPN > Interfaces and Peers: `d` deletes/removes.
+        let mut app = test_app();
+        app.switch_section(app::Section::Vpn);
+        app.vpn_sub = 0;
+        app.vpn.snapshot = Some(crate::vpn::VpnSnapshot {
+            wg_installed: true,
+            configs: vec![crate::vpn::WgInterfaceConfig {
+                name: "wg0".into(),
+                peers: vec![crate::vpn::WgPeerConfig {
+                    public_key: "peerkey".into(),
+                    allowed_ips: "10.8.0.2/32".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        app.vpn.iface_selected = 0;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => assert_eq!(
+                modal.action,
+                app::ConfirmAction::WgIfaceDelete {
+                    iface: "wg0".into()
+                }
+            ),
+            other => panic!("expected WireGuard interface delete, got {other:?}"),
+        }
+        app.overlay = None;
+        app.vpn_sub = 1;
+        app.vpn.selected_peer = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => assert_eq!(
+                modal.action,
+                app::ConfirmAction::WgPeerRemove {
+                    iface: "wg0".into(),
+                    pubkey: "peerkey".into()
+                }
+            ),
+            other => panic!("expected WireGuard peer remove, got {other:?}"),
+        }
+
+        // DNS > Hosts: `d` deletes an entry.
+        let mut app = test_app();
+        app.switch_section(app::Section::DnsHosts);
+        app.dns_sub = 1;
+        app.dns_hosts.entries = vec![(
+            2usize,
+            crate::quick::HostEntry {
+                ip: "10.0.0.5".into(),
+                names: vec!["box.internal".into()],
+            },
+        )];
+        app.dns_hosts.selected = 0;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => assert_eq!(
+                modal.action,
+                app::ConfirmAction::HostsDelete { line_idx: 2 }
+            ),
+            other => panic!("expected hosts delete confirmation, got {other:?}"),
+        }
+
+        // Interfaces > Routes: `d` deletes a non-default route.
+        let mut app = test_app();
+        app.switch_section(app::Section::Interfaces);
+        app.interfaces_sub = 1;
+        app.network.routes = vec![crate::netcfg::RouteRow {
+            dest: "10.10.0.0/24".into(),
+            via: "192.0.2.1".into(),
+            dev: "eth0".into(),
+            proto: "static".into(),
+            metric: "100".into(),
+            raw: "10.10.0.0/24 via 192.0.2.1 dev eth0".into(),
+        }];
+        app.network.route_selected = 0;
+        app.network.route_last_selected = None;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => assert_eq!(
+                modal.action,
+                app::ConfirmAction::RouteDelete {
+                    raw: "10.10.0.0/24 via 192.0.2.1 dev eth0".into(),
+                    dest: "10.10.0.0/24".into(),
+                }
+            ),
+            other => panic!("expected route delete confirmation, got {other:?}"),
+        }
+
+        // Ports > Listening: `d` opens the block/remove guard.
+        let mut app = test_app();
+        app.switch_section(app::Section::Ports);
+        app.ports_sub = 0;
+        app.network.subview = 1;
+        app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
+            ports: vec![crate::netinfo::ListenPort {
+                port: 8080,
+                proto: "tcp".into(),
+                bind: "0.0.0.0".into(),
+                process: "app (42)".into(),
+                pid: 42,
+                container: String::new(),
+                firewall: "ALLOW".into(),
+            }],
+            ..Default::default()
+        });
+        app.network.selected = 0;
+        app.overlay = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+        match &app.overlay {
+            Some(app::Overlay::Confirm(modal)) => {
+                assert!(matches!(modal.action, app::ConfirmAction::PortBlock))
+            }
+            other => panic!("expected port block confirmation, got {other:?}"),
+        }
     }
 }

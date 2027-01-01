@@ -271,7 +271,7 @@ fn render_config_tab(frame: &mut Frame, area: Rect, app: &mut App) {
     if msg_h > 0 {
         frame.render_widget(Paragraph::new(msg_lines).style(theme::base()), chunks[2]);
     }
-    let mut actions: Vec<(&str, &str)> = vec![("[a] Apply Safely", "a"), ("[t] Test sshd -t", "t")];
+    let mut actions: Vec<(&str, &str)> = vec![("[A] Apply Safely", "A"), ("[t] Test sshd -t", "t")];
     if app
         .ssh_view
         .load

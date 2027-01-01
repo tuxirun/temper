@@ -143,8 +143,8 @@ fn render_updates(frame: &mut Frame, area: Rect, app: &mut App) {
         ("[s] Search", "s"),
         ("[v] Info", "v"),
         ("[r] Ref", "r"),
-        ("[k] Curated", "k"),
-        ("[A] Auto", "A"),
+        ("[P] Curated", "P"),
+        ("[T] Auto", "T"),
     ];
     if app.env.supports_epel() {
         actions.push(("[E] EPEL", "E"));
@@ -299,10 +299,10 @@ fn render_installed(frame: &mut Frame, area: Rect, app: &mut App) {
         ),
         ("[v] Info", "v"),
         ("[s] Search", "s"),
-        ("[x] Del", "x"),
+        ("[d] Del", "d"),
         ("[r] Ref", "r"),
-        ("[k] Curated", "k"),
-        ("[A] Auto", "A"),
+        ("[P] Curated", "P"),
+        ("[T] Auto", "T"),
     ];
     if app.env.supports_epel() {
         actions.push(("[E] EPEL", "E"));
@@ -568,7 +568,7 @@ fn render_repos(frame: &mut Frame, area: Rect, app: &mut App) {
             ("[t] Toggle", "t"),
             ("[v] View", "v"),
             ("[a] Add", "a"),
-            ("[x] Remove", "x"),
+            ("[d] Remove", "d"),
             ("[o] Sort", "o"),
             ("[O] Dir", "O"),
             ("[r] Ref", "r"),

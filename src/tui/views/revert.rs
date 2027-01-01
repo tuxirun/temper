@@ -158,7 +158,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         chunks[1],
         app,
         &[
-            ("[r] Revert", "r"),
+            ("[A] Review & Revert", "A"),
+            ("[r] Refresh", "r"),
             ("[u] Uninstall", "u"),
             ("[p] Purge packages", "p"),
             ("[a] All", "a"),

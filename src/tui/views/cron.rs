@@ -253,7 +253,7 @@ fn render_cron_tab(frame: &mut Frame, area: Rect, app: &mut App) {
             ("[e] Edit", "e"),
             ("[t] Toggle", "t"),
             ("[R] Run Now", "R"),
-            ("[x] Delete", "x"),
+            ("[d] Delete", "d"),
             ("[r] Refresh", "r"),
         ],
     );

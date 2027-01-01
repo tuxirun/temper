@@ -330,7 +330,7 @@ fn render_images(frame: &mut Frame, area: Rect, app: &mut App) {
         chunks[3],
     );
     render_action_bar(frame, chunks[4], app, &{
-        let mut entries = vec![("[p] Pull", "p"), ("[x] Remove", "x")];
+        let mut entries = vec![("[p] Pull", "p"), ("[d] Remove", "d")];
         if no_runtime(app) {
             entries.push(("[I] Install Podman", "I"));
             entries.push(("[D] Install Docker", "D"));
@@ -615,7 +615,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, app: &mut App) {
             app,
             &[
                 ("[Enter] Edit", "Enter"),
-                ("[a] Apply", "a"),
+                ("[A] Apply", "A"),
                 ("[r] Refresh", "r"),
             ],
         );

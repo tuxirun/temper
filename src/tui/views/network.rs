@@ -735,8 +735,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                 app,
                 &[
                     ("[a] Allow", "a"),
-                    ("[x] Block", "x"),
-                    ("[k] Kill", "k"),
+                    ("[d] Block", "d"),
+                    ("[K] Kill", "K"),
                     ("[r] Refresh", "r"),
                 ],
             );

@@ -283,7 +283,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             &[
                 ("[I] Install certbot", "I"),
                 ("[p] Probe", "p"),
-                ("[x] Delete", "x"),
+                ("[d] Delete", "d"),
                 ("[r] Rescan", "r"),
             ],
         );
@@ -296,7 +296,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                 ("[p] Probe", "p"),
                 ("[n] Issue", "n"),
                 ("[R] Renew", "R"),
-                ("[x] Delete", "x"),
+                ("[d] Delete", "d"),
                 ("[r] Rescan", "r"),
             ],
         );

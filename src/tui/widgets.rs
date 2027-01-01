@@ -1999,7 +1999,7 @@ fn render_presets(
             )));
         }
     }
-    let hint = "[Enter] Load    [r] Load & Apply    [Esc] Cancel";
+    let hint = "[Enter] Load    [A] Load & Apply    [Esc] Cancel";
     let hint_idx = lines.len();
     lines.push(Line::from(Span::styled(hint, theme::dim())));
     let height = ((lines.len() as u16) + 2).max(10).min(area.height.max(1));
@@ -2012,7 +2012,7 @@ fn render_presets(
         hint,
         &[
             ("[Enter] Load", "Enter"),
-            ("[r] Load & Apply", "r"),
+            ("[A] Load & Apply", "A"),
             ("[Esc] Cancel", "Esc"),
         ],
     );
@@ -2280,6 +2280,10 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  ?               Open this help overlay",
         "  q               Quit cleanly (never while typing in a field or filter)",
         "  Esc             Return focus to the sidebar (never quits)",
+        "  r               Refresh / rescan the current view",
+        "  A               Apply / Review & Apply where the view supports it",
+        "  j / k           Down / Up navigation in lists, tables and trees",
+        "  d               Delete / remove the selected resource (confirms first)",
         "  Mouse           Click sidebar sections, sub-tabs, checkboxes, keycap hints; wheel scrolls the pane under the cursor",
         "",
         "SETUP — MODULE LIST",
@@ -2287,8 +2291,8 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  Space           Select / deselect the highlighted module",
         "  Enter / Tab     Move focus to the settings tree",
         "  /               Filter modules or settings by name / env var",
-        "  p               Open Presets (Enter loads, r loads & applies)",
-        "  k               Packages checklist (TEMPER_PACKAGES)",
+        "  p               Open Presets (Enter loads, A loads & applies)",
+        "  P               Packages checklist (TEMPER_PACKAGES)",
         "  t               Proxy Targets checklist (when on the proxy module)",
         "  a / n           Select all / no modules",
         "  D               Select only out-of-sync modules for apply (when drift is detected)",
@@ -2302,7 +2306,8 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "                  → expands a collapsed group",
         "  Backspace / d   Reset highlighted field to default",
         "  R               Reset current module to defaults (with confirm)",
-        "  r               Review & Apply the selected modules",
+        "  A               Review & Apply the selected modules",
+        "  r               Refresh live host state and drift",
         "  o / f           Proxy module: apply proxy ON / OFF immediately",
         "  Tab             Return focus to the module list",
         "  Esc             Clear filter, or return focus to modules",
@@ -2321,39 +2326,39 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  SYSTEM: Host & Time, Packages (Updates|Installed|Repos), Storage (Disks|Mounts|Swap|Cleanup), Services, Schedules (Cron|Timers), Containers (Stacks|Containers|Images|Runtime), Kernel (Sysctl|Modules|Tuned & Limits)",
         "  NETWORK: Interfaces, Ports (Listening|Connections), DNS & Hosts, Proxy, VPN",
         "  SECURITY: Firewall, Fail2ban, SELinux/MAC, SSH (Config|Logins), Users, Certs, Audit",
-        "  SELinux/MAC: ←/→ Status|Booleans|Ports|Denials (AppArmor: Status|Profiles|Denials); ↑↓ select, Enter/Space toggle/open, / filter, a add port, x delete port, w explain denial, R restorecon, I install tools, r refresh",
+        "  SELinux/MAC: ←/→ Status|Booleans|Ports|Denials (AppArmor: Status|Profiles|Denials); ↑↓ select, Enter/Space toggle/open, / filter, a add port, d delete port, w explain denial, R restorecon, I install tools, r refresh",
         "  TEMPER: Setup, Import/Exp (export/import), Revert, State (Config|Manifest|Activity)",
         "  Table headers: click a column to sort (▲/▼); o/O cycles & flips",
-        "  Packages: ←/→ Updates|Installed|Repos; Updates: u upgrade, U all, a install, s search, v info, k curated, A auto-updates, E EPEL (RHEL), r refresh",
-        "  Installed: / filter, a install, h hold, v info, s search, k curated, A auto-updates, E EPEL (RHEL), x remove, r refresh",
-        "  Repos: / filter, t toggle, v view, a add, x remove, o sort, O dir, r refresh",
+        "  Packages: ←/→ Updates|Installed|Repos; Updates: u upgrade, U all, a install, s search, v info, P curated, T auto-updates, E EPEL (RHEL), r refresh",
+        "  Installed: / filter, a install, h hold, v info, s search, P curated, T auto-updates, E EPEL (RHEL), d remove, r refresh",
+        "  Repos: / filter, t toggle, v view, a add, d remove, o sort, O dir, r refresh",
         "  Kernel: ←/→ Sysctl|Modules|Tuned & Limits; Sysctl: / filter, Enter edit, a add key, P presets, r refresh",
         "  Modules: / filter, l load module, r refresh | Tuned & Limits: ↑↓ select, Enter/Space edit/toggle, b BBR, p tuned profile, J journald, l nofile, I install tuned, PgUp/PgDn scroll, r refresh",
         "  Storage: ←/→ Disks|Mounts|Swap|Cleanup; Mounts: m mount/umount, a add fstab, v virtual mounts, r refresh",
         "  Swap: a new swapfile, s on/off, r refresh | Cleanup uses Space/a/n/Enter/r",
         "  Services: / filter, f state, s start/stop, e enable/disable, R restart, m mask, o override, l logs, v unit, n new, r refresh",
         "  Host & Time: ↑↓ select, Space/Enter edit, s sync clock, R reboot, P poweroff, r refresh",
-        "  Schedules: ←/→ Cron|Timers; Cron: a new, e edit, t toggle, R run now, x delete, r refresh",
+        "  Schedules: ←/→ Cron|Timers; Cron: a new, e edit, t toggle, R run now, d delete, r refresh",
         "  Timers: s start/stop, e enable/disable, R trigger, r refresh",
         "  Containers: ←/→ Stacks|Containers|Images|Runtime; s start/stop, R restart, l logs, r refresh",
-        "  Images: p pull, x remove, P prune dangling, r refresh | Runtime: ↑↓ select, Enter/Space edit/toggle, a apply, PgUp/PgDn scroll, r refresh",
-        "  DNS & Hosts: ←/→ DNS|Hosts; DNS: a apply, P presets, m switch mode, F flush cache, r refresh; Hosts: a add, e edit, x delete, r refresh",
-        "  SSH: ←/→ Config|Logins; Config: Enter/Space edit/cycle, a apply safely, t sshd -t, r refresh; Logins: r refresh",
+        "  Images: p pull, d remove, P prune dangling, r refresh | Runtime: ↑↓ select, Enter/Space edit/toggle, A apply, PgUp/PgDn scroll, r refresh",
+        "  DNS & Hosts: ←/→ DNS|Hosts; DNS: A apply, P presets, m switch mode, F flush cache, r refresh; Hosts: a add, e edit, d delete, r refresh",
+        "  SSH: ←/→ Config|Logins; Config: Enter/Space edit/cycle, A apply safely, t sshd -t, r refresh; Logins: r refresh",
         "  Proxy: ↑↓ select, Enter/Space toggle or edit, o ON, f OFF, u URL, n no_proxy, t targets, s scope, r refresh",
         "  Users: Tab/←/→ panes, ↑↓ select, Enter action, s system accounts, linger/sessions shown in details",
-        "  Fail2ban: ←/→ Jails|Config; Jails: Tab/←/→ panes, b ban IP, u unban, r refresh; Config: ↑↓ select, Enter edit, a apply & reload, g ignore SSH IP, r reload",
+        "  Fail2ban: ←/→ Jails|Config; Jails: Tab/←/→ panes, b ban IP, u unban, r refresh; Config: ↑↓ select, Enter edit, A apply & reload, g ignore SSH IP, r reload",
         "  Logs: ↑↓ source, Tab/→ viewer, s/f severity, / search, L live follow, Esc back",
         "  Interfaces: ←/→ Interfaces|Routes|ARP; s up/down, a add IP, d del IP, r refresh",
-        "  Routes: a add, x delete (default route guarded over SSH) | ARP: f flush stale, r refresh",
+        "  Routes: a add, d delete (default route guarded over SSH) | ARP: f flush stale, r refresh",
         "  Firewall: a add rule/service, d delete, b ban, u unban, t enable/disable, D default policy (deny|reject), p presets, s services quick-picker, P ping, g guard, I install firewall, r refresh",
-        "  Ports: ←/→ Listening|Connections, a allow, x block/remove, k kill (guarded), b ban, o/O sort, r refresh",
+        "  Ports: ←/→ Listening|Connections, j/k navigate, a allow, d block/remove, K kill (guarded), b ban, o/O sort, r refresh",
 
         "  Import/Export: ↑↓ select, Enter run, Tab preview, n name, 1/2/3 format, t secrets, c copy, w save, p import",
         "  State: ←/→ Config|Manifest|Activity; Tab/m next tab; Config/Manifest: b backup /etc, n preset name, d reset saved config, r refresh; Activity: f filter, o/O sort, r refresh",
-        "  VPN: ←/→ Interfaces|Peers|Tunnels; Interfaces: n new, e edit, s up/down, E boot, v view (redacted), x delete, r refresh",
-        "  Peers: a add, e edit, c client cfg, x remove, g gen key, r refresh | Wizards: ↑↓ field, Enter edit/cycle, g gen key, p gen PSK, c save, Esc cancel",
-        "  Certs: I install certbot, p probe, n issue, R renew, x delete (LE only), r rescan | Audit: f fix, r rescan",
-        "  Revert: Space toggle, a all, n none, p purge packages, r review selected, u full uninstall",
+        "  VPN: ←/→ Interfaces|Peers|Tunnels; Interfaces: n new, e edit, s up/down, E boot, v view (redacted), d delete, r refresh",
+        "  Peers: a add, e edit, c client cfg, d remove, g gen key, r refresh | Wizards: ↑↓ field, Enter edit/cycle, g gen key, p gen PSK, c save, Esc cancel",
+        "  Certs: I install certbot, p probe, n issue, R renew, d delete (LE only), r rescan | Audit: f fix, r rescan",
+        "  Revert: Space toggle, a all, n none, p purge packages, A review selected, r refresh, u full uninstall",
         "  About: a auto-check, u check for updates, U update, I install/reinstall",
         "",
         "SSH VERIFICATION COUNTDOWN",
@@ -2680,6 +2685,9 @@ fn render_packages(
         "Packages — checkbox tree (TEMPER_PACKAGES)",
         app,
     );
+    if inner.height < 2 {
+        return;
+    }
     let legend =
         "Checked = ensured on Apply & saved in preset · [installed] on host · [to install] pending";
     frame.render_widget(
@@ -2877,7 +2885,7 @@ fn render_packages(
             app.hitmap.add(
                 Rect::new(
                     content_rect.x,
-                    content_rect.y + line_y as u16,
+                    body.y + line_y as u16,
                     content_rect.width,
                     1,
                 ),

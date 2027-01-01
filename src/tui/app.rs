@@ -724,7 +724,7 @@ pub struct PackagesModal {
     pub cursor: usize,
     pub adding_custom: bool,
     pub new_custom: TextInput,
-    /// `[k] Curated` installs the checked packages on confirm; the Setup
+    /// `[P] Curated` installs the checked packages on confirm; the Setup
     /// checklist only saves the list for the next apply.
     pub install_on_confirm: bool,
 }
@@ -1040,7 +1040,7 @@ impl Command {
             Command::Help => "?",
             Command::Quit => "q",
             Command::ToggleSidebar => "Ctrl+B",
-            Command::Packages => "k",
+            Command::Packages => "P",
             Command::Presets => "p",
             Command::ProxyTargets => "t",
             Command::FirewallPresets => "p",
@@ -4349,7 +4349,7 @@ impl App {
                             hint: None,
                         }));
                     }
-                    KeyCode::Char('x') => {
+                    KeyCode::Char('d') => {
                         let Some(route) = self
                             .network
                             .routes
@@ -4470,7 +4470,7 @@ impl App {
             KeyCode::Home => self.dns_hosts.dns_selected = 0,
             KeyCode::End => self.dns_hosts.dns_selected = len.saturating_sub(1),
             KeyCode::Enter | KeyCode::Char(' ') => self.dns_activate_field(),
-            KeyCode::Char('a') => self.dns_apply_config(),
+            KeyCode::Char('A') => self.dns_apply_config(),
             KeyCode::Char('P') => {
                 self.overlay = Some(Overlay::DnsPresets(DnsPresetModal { selected: 0 }));
             }
@@ -4656,7 +4656,7 @@ impl App {
                 idx,
             );
             self.set_status(
-                format!("Preset loaded: {} (press a to apply)", preset.name),
+                format!("Preset loaded: {} (press A to apply)", preset.name),
                 StatusKind::Ok,
             );
         }
@@ -4710,7 +4710,7 @@ impl App {
                     }));
                 }
             }
-            KeyCode::Delete | KeyCode::Char('x') => {
+            KeyCode::Delete | KeyCode::Char('d') => {
                 if let Some((line_idx, entry)) = self.dns_hosts.entries.get(self.dns_hosts.selected)
                 {
                     if crate::quick::is_protected_host_ip(&entry.ip) {
@@ -5887,7 +5887,7 @@ impl App {
                     hint: None,
                 }));
             }
-            KeyCode::Char('x') => {
+            KeyCode::Char('d') => {
                 if let Some(row) = rows.get(self.containers.image_selected).cloned() {
                     self.overlay = Some(Overlay::Confirm(ConfirmModal {
                         title: format!("Remove image {}", row.reference()),
@@ -6212,7 +6212,7 @@ impl App {
                     self.set_status("Not an SSH session", StatusKind::Warn);
                 }
             }
-            KeyCode::Char('a') => self.spawn_fail2ban_config_apply(),
+            KeyCode::Char('A') => self.spawn_fail2ban_config_apply(),
             KeyCode::Char('r') => {
                 self.fail2ban.config = crate::fail2ban::read_config();
                 self.set_status("fail2ban configuration reloaded", StatusKind::Ok);
@@ -6986,7 +6986,7 @@ impl App {
                     self.open_mac_add_port_chooser();
                     return;
                 }
-                if key.code == KeyCode::Char('x') {
+                if key.code == KeyCode::Char('d') {
                     self.open_mac_delete_port_input();
                     return;
                 }
@@ -7191,7 +7191,7 @@ impl App {
                 self.ssh_view.last_selected = None;
             }
             KeyCode::Enter | KeyCode::Char(' ') => self.activate_ssh_field(),
-            KeyCode::Char('a') => {
+            KeyCode::Char('A') => {
                 self.ssh_view.apply_force = false;
                 self.start_ssh_apply();
             }
@@ -7437,7 +7437,7 @@ impl App {
                         }
                     }
                 }
-                KeyCode::Char('a') => {
+                KeyCode::Char('A') => {
                     let scope = self.effective_podman_config_scope();
                     self.spawn_guided(GuidedJob::ContainerApply { scope });
                 }
@@ -8082,7 +8082,7 @@ impl App {
             self.set_active_sub((self.packages_sub + 1) % 3);
             return;
         }
-        if key.code == KeyCode::Char('k') && self.packages_sub != 2 {
+        if key.code == KeyCode::Char('P') && self.packages_sub != 2 {
             self.overlay = Some(Overlay::Packages(PackagesModal {
                 install_on_confirm: true,
                 ..PackagesModal::open(&self.settings.packages)
@@ -8098,7 +8098,7 @@ impl App {
                     self.packages.update_selected = 0;
                 }
                 match key.code {
-                    KeyCode::Up => {
+                    KeyCode::Up | KeyCode::Char('k') => {
                         self.packages.update_selected =
                             self.packages.update_selected.saturating_sub(1);
                         self.packages.update_last_selected = None;
@@ -8172,7 +8172,7 @@ impl App {
                             self.spawn_pkg_info(pkg.name.clone());
                         }
                     }
-                    KeyCode::Char('A') => self.open_auto_updates_modal(),
+                    KeyCode::Char('T') => self.open_auto_updates_modal(),
                     KeyCode::Char('E') if self.env.supports_epel() => {
                         self.overlay = Some(Overlay::Confirm(ConfirmModal {
                             title: "Enable EPEL".into(),
@@ -8198,7 +8198,7 @@ impl App {
                     self.packages.installed_selected = 0;
                 }
                 match key.code {
-                    KeyCode::Up => {
+                    KeyCode::Up | KeyCode::Char('k') => {
                         self.packages.installed_selected =
                             self.packages.installed_selected.saturating_sub(1);
                         self.packages.installed_last_selected = None;
@@ -8270,7 +8270,7 @@ impl App {
                             hint: None,
                         }));
                     }
-                    KeyCode::Char('x') => {
+                    KeyCode::Char('d') => {
                         if let Some(pkg) = self
                             .installed_rows()
                             .get(self.packages.installed_selected)
@@ -8295,7 +8295,7 @@ impl App {
                             }
                         }
                     }
-                    KeyCode::Char('A') => self.open_auto_updates_modal(),
+                    KeyCode::Char('T') => self.open_auto_updates_modal(),
                     KeyCode::Char('E') if self.env.supports_epel() => {
                         self.overlay = Some(Overlay::Confirm(ConfirmModal {
                             title: "Enable EPEL".into(),
@@ -8422,7 +8422,7 @@ impl App {
                             }),
                         }));
                     }
-                    KeyCode::Char('x') => {
+                    KeyCode::Char('d') => {
                         if let Some(repo) =
                             self.repo_rows().get(self.packages.repo_selected).cloned()
                         {
@@ -9693,7 +9693,7 @@ impl App {
                         self.open_wg_redacted_view(&iface);
                     }
                 }
-                KeyCode::Char('x') if !wg_missing => {
+                KeyCode::Char('d') if !wg_missing => {
                     if let Some((iface, ..)) = rows.get(self.vpn.iface_selected).cloned() {
                         self.overlay = Some(Overlay::Confirm(ConfirmModal {
                             title: format!("Delete WireGuard interface {}", iface),
@@ -9771,7 +9771,7 @@ impl App {
             KeyCode::Char('c') if !wg_missing => {
                 self.open_wg_client_config(self.vpn.selected_peer);
             }
-            KeyCode::Char('x') if !wg_missing => {
+            KeyCode::Char('d') if !wg_missing => {
                 if let Some((iface, peer, _)) = rows.get(self.vpn.selected_peer).cloned() {
                     self.overlay = Some(Overlay::Confirm(ConfirmModal {
                         title: format!("Remove peer from {}", iface),
@@ -9938,7 +9938,7 @@ impl App {
                     scroll: 0,
                 }));
             }
-            KeyCode::Char('x') => {
+            KeyCode::Char('d') => {
                 let cert_name = self
                     .ssl_view
                     .certs
@@ -15009,7 +15009,7 @@ impl App {
                     let modules = self.selection_count();
                     self.set_status(
                         format!(
-                            "Preset '{}' loaded ({} modules) — press [r] Review & Apply",
+                            "Preset '{}' loaded ({} modules) — press [A] Review & Apply",
                             preset.name, modules
                         ),
                         StatusKind::Ok,
@@ -16137,13 +16137,13 @@ impl App {
             }
             Overlay::Presets(mut modal) => match key.code {
                 KeyCode::Esc => {}
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') => {
                     if modal.selected > 0 {
                         modal.selected -= 1;
                     }
                     self.overlay = Some(Overlay::Presets(modal));
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') => {
                     if modal.selected + 1 < PRESETS.len() {
                         modal.selected += 1;
                     } else {
@@ -16161,14 +16161,14 @@ impl App {
                         let modules = self.selection_count();
                         self.set_status(
                             format!(
-                                "Preset '{}' loaded ({} modules) — press [r] Review & Apply",
+                                "Preset '{}' loaded ({} modules) — press [A] Review & Apply",
                                 preset.name, modules
                             ),
                             StatusKind::Ok,
                         );
                     }
                 }
-                KeyCode::Char('r') => {
+                KeyCode::Char('A') => {
                     if let Some(preset) = PRESETS.get(modal.selected) {
                         let previous_admin = self.settings.admin_user.clone();
                         meta::apply_preset(&mut self.settings, &mut self.selected, preset);
@@ -17429,28 +17429,34 @@ impl App {
                 };
             }
             KeyCode::Char('p') => self.open_presets(),
-            KeyCode::Char('k') => {
+            KeyCode::Char('P') => {
                 self.overlay = Some(Overlay::Packages(PackagesModal::open(
                     &self.settings.packages,
                 )));
             }
-            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.open_reset_module_confirm();
+            KeyCode::Char('r') => {
+                self.refresh_module_states();
+                #[cfg(not(test))]
+                self.sync_managed_dropins_to_setup();
+                for module in MODULE_ORDER {
+                    self.refresh_module_drift(module);
+                }
+                self.set_status("Refreshed host state", StatusKind::Info);
             }
-            KeyCode::Char('r') => self.open_plan(),
+            KeyCode::Char('A') => self.open_plan(),
             KeyCode::Char('R') => self.open_reset_module_confirm(),
             KeyCode::Char('o') => self.proxy_quick_action(true),
             KeyCode::Char('f') => self.proxy_quick_action(false),
             KeyCode::Char('t') if self.current_module() == "proxy" => {
                 self.open_checklist(ChecklistKind::ProxyTargets);
             }
-            KeyCode::Up => match self.setup.focus {
+            KeyCode::Up | KeyCode::Char('k') => match self.setup.focus {
                 Focus::Modules => self.move_module_selection(false),
                 Focus::Tree => {
                     self.setup.selected_row = self.setup.selected_row.saturating_sub(1);
                 }
             },
-            KeyCode::Down => match self.setup.focus {
+            KeyCode::Down | KeyCode::Char('j') => match self.setup.focus {
                 Focus::Modules => self.move_module_selection(true),
                 Focus::Tree => {
                     let len = self.current_tree_rows().len();
@@ -17941,19 +17947,18 @@ impl App {
                 self.network.scroll = 0;
                 self.ensure_network_scope(crate::netinfo::NetScope::Ports);
             }
-            KeyCode::Up => self.network.selected = self.network.selected.saturating_sub(1),
-            KeyCode::Char('k') if self.network.subview != 1 => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 self.network.selected = self.network.selected.saturating_sub(1)
             }
             KeyCode::Down | KeyCode::Char('j') => self.network_move_selection(1),
             KeyCode::PageUp => self.network_move_selection(-10),
             KeyCode::PageDown => self.network_move_selection(10),
             KeyCode::Home => self.network.selected = 0,
+            KeyCode::Char('d') if self.network.subview == 1 => self.confirm_port_block(),
             KeyCode::Char('d') => self.network_delete_selected(),
             KeyCode::Char('b') => self.network_ban_selected(),
             KeyCode::Char('a') if self.network.subview == 1 => self.confirm_port_allow(),
-            KeyCode::Char('x') if self.network.subview == 1 => self.confirm_port_block(),
-            KeyCode::Char('k') if self.network.subview == 1 => self.confirm_port_kill(),
+            KeyCode::Char('K') if self.network.subview == 1 => self.confirm_port_kill(),
             KeyCode::Char('I') if self.network.subview == 3 => {
                 let installed = self
                     .network
@@ -19057,7 +19062,7 @@ impl App {
             }
             KeyCode::Char('t') => self.toggle_cron_job(),
             KeyCode::Char('R') => self.run_cron_selected(),
-            KeyCode::Char('x') => {
+            KeyCode::Char('d') => {
                 if let Some(job) = self
                     .tools
                     .cron
@@ -19409,6 +19414,10 @@ impl App {
                 self.set_status("No modules selected for revert", StatusKind::Info);
             }
             KeyCode::Char('r') => {
+                self.refresh_revert_state();
+                self.set_status("Refreshed revert state", StatusKind::Info);
+            }
+            KeyCode::Char('A') => {
                 let selected: Vec<String> = MODULE_ORDER
                     .iter()
                     .enumerate()
