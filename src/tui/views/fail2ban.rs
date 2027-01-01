@@ -41,12 +41,19 @@ fn render_jails(frame: &mut Frame, area: Rect, app: &mut App) {
             loading_line(app, "Checking fail2ban")
         } else {
             match &app.fail2ban.snapshot {
-                None => Line::from(Span::styled("Press r to inspect fail2ban.", theme::muted())),
+                None => Line::from(Span::styled(
+                    "No fail2ban snapshot loaded — press [r] to inspect fail2ban",
+                    theme::muted(),
+                )),
                 // The details pane explains the missing dependency once.
-                Some(s) if !s.installed => {
-                    Line::from(Span::styled("No jails to show.", theme::muted()))
-                }
-                Some(_) => Line::from(Span::styled("No jails configured.", theme::muted())),
+                Some(s) if !s.installed => Line::from(Span::styled(
+                    "fail2ban is not installed — press [I] Install fail2ban",
+                    theme::muted(),
+                )),
+                Some(_) => Line::from(Span::styled(
+                    "No jails configured — press [r] Refresh",
+                    theme::muted(),
+                )),
             }
         };
         frame.render_widget(Paragraph::new(line).style(theme::base()), inner);
@@ -205,7 +212,10 @@ fn render_details(frame: &mut Frame, area: Rect, app: &mut App) {
                     theme::accent(),
                 )));
                 if jail.banned_ips.is_empty() {
-                    lines.push(Line::from(Span::styled("No banned IPs.", theme::muted())));
+                    lines.push(Line::from(Span::styled(
+                        "No banned IPs — press [b] Ban IP to add one or [r] Refresh",
+                        theme::muted(),
+                    )));
                 }
                 let selected = app
                     .fail2ban

@@ -97,7 +97,7 @@ fn render_updates(frame: &mut Frame, area: Rect, app: &mut App) {
             crate::tui::widgets::loading_line(app, "Querying package updates")
         } else {
             Line::from(Span::styled(
-                "No package updates available.",
+                "No package updates available — press [r] Refresh",
                 theme::muted(),
             ))
         };
@@ -230,10 +230,13 @@ fn render_installed(frame: &mut Frame, area: Rect, app: &mut App) {
         let line = if !app.packages.installed_loaded && app.packages.installed_rx.is_some() {
             crate::tui::widgets::loading_line(app, "Querying installed packages")
         } else if !app.packages.filter.value().trim().is_empty() {
-            Line::from(Span::styled("No matching packages.", theme::muted()))
+            Line::from(Span::styled(
+                "No matching packages — press [/] to change the filter or Esc to clear it",
+                theme::muted(),
+            ))
         } else {
             Line::from(Span::styled(
-                "No installed packages loaded.",
+                "No installed packages loaded — press [r] Refresh",
                 theme::muted(),
             ))
         };
@@ -520,7 +523,7 @@ fn render_repos(frame: &mut Frame, area: Rect, app: &mut App) {
             crate::tui::widgets::loading_line(app, "Reading repository configuration")
         } else {
             Line::from(Span::styled(
-                "No package repositories configured.",
+                "No package repositories configured — press [a] Add or [r] Refresh",
                 theme::muted(),
             ))
         };
@@ -567,6 +570,7 @@ fn render_repos(frame: &mut Frame, area: Rect, app: &mut App) {
             ("[a] Add", "a"),
             ("[x] Remove", "x"),
             ("[o] Sort", "o"),
+            ("[O] Dir", "O"),
             ("[r] Ref", "r"),
         ],
     );

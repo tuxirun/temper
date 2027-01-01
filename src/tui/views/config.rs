@@ -85,7 +85,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
         app,
         &[
             ("[b] Backup /etc", "b"),
-            ("[Tab] File", "Tab"),
+            ("[Tab] Next tab", "Tab"),
             ("[d] Reset", "d"),
             ("[r] Refresh", "r"),
         ],

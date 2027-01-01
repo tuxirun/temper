@@ -72,9 +72,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
             loading_line(app, "Collecting service units from systemd")
         } else {
             let text = if app.services.rows.is_empty() {
-                "No service units loaded."
+                "No service units loaded — press [r] Refresh"
             } else {
-                "No matching services."
+                "No matching services — press [/] to change the filter or Esc to clear it"
             };
             Line::from(Span::styled(text, theme::muted()))
         };

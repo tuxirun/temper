@@ -7,7 +7,7 @@ use crate::tui::widgets::{
     display_width, draw_scrollbar, loading_line, pad_to_width, padded_inner, pane_block,
     render_action_bar, split_scrollbar, title_with_spinner, wrap_styled_spans, wrap_text,
 };
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -166,10 +166,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let inner = padded_inner(&block, area);
     frame.render_widget(block, area);
     let Some(snap) = app.network.snapshot.clone() else {
-        frame.render_widget(
-            Paragraph::new(loading_line(app, "Collecting network data")).style(theme::base()),
-            inner,
-        );
+        let chunks = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+        app.scroll_max.insert(ScrollArea::Network, 0);
+        app.hitmap.add_scroll(chunks[0], ScrollArea::Network);
+        let line = if app.network.rx.is_some() {
+            loading_line(app, "Collecting network data")
+        } else {
+            Line::from(Span::styled(
+                "No network snapshot loaded — press [r] to refresh",
+                theme::muted(),
+            ))
+        };
+        frame.render_widget(Paragraph::new(line).style(theme::base()), chunks[0]);
+        render_action_bar(frame, chunks[1], app, &[("[r] Refresh", "r")]);
         return;
     };
     let width = inner.width as usize;
@@ -655,7 +664,31 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     lines.extend(header);
     if visual.is_empty() {
-        lines.push(Line::from(Span::styled("(no entries)", theme::muted())));
+        let hint = match subview {
+            0 => "No network interfaces found — press [r] Refresh".to_string(),
+            1 => "No listening ports detected — press [r] Refresh".to_string(),
+            2 => "No active remote connections — press [r] Refresh".to_string(),
+            3 => {
+                let backend = app
+                    .network
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.firewall_backend.trim().to_string())
+                    .unwrap_or_default();
+                let not_installed = backend.is_empty()
+                    || backend.contains("not installed")
+                    || backend.eq_ignore_ascii_case("none");
+                if not_installed {
+                    "No firewall backend installed — press [I] Install firewall or [r] Refresh"
+                        .to_string()
+                } else {
+                    "No firewall rules yet — press [a] Add rule, [p] Presets or [s] Services; [r] Refresh"
+                        .to_string()
+                }
+            }
+            _ => "No SSH logins recorded yet — press [r] Refresh".to_string(),
+        };
+        lines.push(Line::from(Span::styled(hint, theme::muted())));
     } else {
         lines.extend(
             visual

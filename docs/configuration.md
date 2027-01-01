@@ -189,7 +189,8 @@ Views:
   `-a` or volumes) after confirmation and `r` refreshes. `Runtime` shows
   Docker/Podman versions, service state, daemon and registry configuration,
   Compose plugin and `system df` disk usage, and edits the runtime settings
-  with row navigation and `Enter`/`Space`; `PodmanConfigScope` selects `System`
+  with `↑/↓`/`j/k` row navigation, `Enter`/`Space` edit/toggle, `a` apply and
+  `r` refresh; `PodmanConfigScope` selects `System`
   or `User` drop-ins with matching ownership, manifest tracking and service
   restarts, and rootless overrides are flagged with warnings/restarts in
   Runtime and Proxy.
@@ -200,8 +201,9 @@ Views:
   written to `/etc/systemd/resolved.conf.d/99-temper-dns.conf`; `↑/↓` selects a
   field, `Enter`/`Space` edits or cycles it, `a` validates, writes and restarts
   `systemd-resolved`, `P` opens provider presets (Cloudflare and Quad9 DoT,
-  Google DoT, Mullvad, stub-listener disable) and `F` flushes the resolved
-  cache, `r` refreshes. When `systemd-resolved` is inactive it falls back to
+  Google DoT, Mullvad, stub-listener disable), `m` opens the DNS mode switcher
+  (`systemd-resolved` vs plain `/etc/resolv.conf`), `F` flushes the resolved
+  cache and `r` refreshes. When `systemd-resolved` is inactive it falls back to
   editing `/etc/resolv.conf` (`nameserver`, `search`, `domain`, `options`).
   The `Hosts` tab edits `/etc/hosts`: `a` adds, `Enter`/`e` edits, `x` deletes
   after confirmation (localhost entries are protected), `r` refreshes.
@@ -210,10 +212,13 @@ Views:
   mutation. `Updates` lists available upgrades (with `[SECURITY]` badges):
   `↑/↓` select, `u` upgrades one package, `U` upgrades all after confirmation,
   `a` installs a validated package name, `s` searches repositories, `v` shows
-  package info/files and `r` refreshes the package cache.
+  package info/files, `k` opens the curated packages checklist, `A` edits
+  automatic security updates, `E` enables EPEL on RHEL-family hosts and `r`
+  refreshes the package cache.
   `Installed` lists local packages (held ones carry a `[HELD]` badge):
   `/` filters inline, `a` installs, `h` holds/unholds, `v` shows info/files,
-  `s` searches repositories, `x`
+  `s` searches repositories, `k` opens curated packages, `A` edits automatic
+  updates, `E` enables EPEL on RHEL-family hosts, `x`
   removes after confirmation (the critical-package guard refuses
   `openssh-server`, `sudo`, `systemd`, `glibc`, `libc6`, `bash`, `apt`, `dnf`,
   `rpm`, `dpkg`, `kernel` and `linux-image-*`) and `r` refreshes.
@@ -238,8 +243,10 @@ Views:
   module via `modprobe` and `r` refreshes. `Tuned & Limits` shows the active
   `tuned` profile (profile/conf parsing with cycle-safe recursive includes),
   live tuned, journald and nofile values, kernel release/cmdline and
-  `/etc/security/limits.conf` plus `limits.d/*.conf` entries with row
-  navigation/editing, clamped wheel scroll and `r` refresh.
+  `/etc/security/limits.conf` plus `limits.d/*.conf` entries with `↑/↓`/`j/k`
+  row navigation, `Enter`/`Space` edit/toggle, `b` BBR toggle, `p` tuned
+  profile, `J` journald limits, `l` file limits, `I` install tuned, clamped
+  wheel scroll and `r` refresh.
   `Diagnostics > Hardware` also lists hwmon/thermal-zone temperatures.
 - `Storage`: `Disks | Mounts | Swap | Cleanup` sub-tabs switched with `←/→` or
   `Tab`. `Disks` shows `lsblk` block devices, best-effort SMART health,
@@ -262,7 +269,8 @@ Views:
   `t` enables/disables the firewall (SSH is always pre-allowed before enabling
   UFW), `D` sets the default incoming policy (`deny` or `reject`), `p` opens
   firewall presets, `P` toggles ICMP ping, `g` restarts the container port
-  guard and `r` refreshes. Firewall rules show a `USED` badge with the owning
+  guard, `I` installs ufw/firewalld when no backend is present and `r`
+  refreshes. Firewall rules show a `USED` badge with the owning
   process/container or `Unused`.
 - `SSH`: `Config | Logins` sub-tabs switched with `←/→` or `Tab`. `Config`
   shows the effective `sshd` configuration (from `sshd -T`, falling back to
@@ -304,8 +312,9 @@ Views:
   confirmation and `r` refreshes. All writes honour `--dry-run` and are
   audited.
 - `Ports`: `Listening | Connections` sub-tabs showing `PORT PROTO BIND PROCESS
-  CONTAINER FIREWALL`; `a` allows, `x` blocks/removes and `k` kills (all
-  guarded).
+  CONTAINER FIREWALL`; `a` allows, `x` blocks/removes, `k` kills (all
+  guarded), `b` bans a remote IP on Connections, `o`/`O` cycle/flip sorting
+  and `r` refreshes.
 - `Logs`: two-column browser. Priority sources (SSH/auth, kernel/OOM,
   firewall/fail2ban, temper/audit) are pinned above discovered services,
   containers and the full journal. `↑/↓` chooses a source, `Tab`/`→` enters the
@@ -319,7 +328,7 @@ Views:
   `f` applies the selected safe fix after confirmation, `r` rescans.
 - `Certs`: local certificates sorted by expiry with CN, SANs, issuer,
   source and days left, plus a certbot status line (installed, renewal timer).
-  `p` probes a live host (5s timeout), `n` issues a certificate
+  `I` installs certbot when missing, `p` probes a live host (5s timeout), `n` issues a certificate
   (`<domains> | <email> | <standalone|nginx|apache|/webroot>`), `R` renews,
   `x` deletes the selected Let's Encrypt certificate after confirmation and
   `r` rescans. Certificate mutations honour `--dry-run` and are audited.
@@ -332,23 +341,25 @@ Views:
   confirmation, `g` generates a one-shot keypair (public + private shown once,
   never logged), `s` brings the interface up/down after confirmation (the
   SSH-carrying interface is refused), `r` refreshes and the wheel scrolls.
-- `Revert`: `p` toggles package purge, `r` reviews the revert plan, `u`
-  starts a full uninstall.
+- `Revert`: `↑/↓`/`j/k` select modules, `Space` toggles the highlighted item,
+  `a`/`n` select all/none, `p` toggles package purge, `r` reviews the revert
+  plan and `u` starts a full uninstall.
 - `Import / Export`: `n` edits the preset name, `1`/`2`/`3` or `f` switch
   JSON / curl+env / curl+base64, `t` opts into secrets, `c` copies via OSC 52,
   `w` saves a file and `p` imports (with a diff preview before applying).
 - `State`: three sub-tabs (`Config | Manifest | Activity`) switched with
-  `←/→` or `Tab`; `Config`/`Manifest` show saved files with `b` creating a
+  `←/→`, `Tab` or `m`; `Config`/`Manifest` show saved files with `b` creating a
   safe timestamped `/etc` configuration backup (secrets excluded, mode `0600`,
-  audited), `d` resetting saved config, and `Activity` supports `↑/↓` select,
-  `f` status filter cycling and `r` refresh.
+  audited), `n` editing the preset name, `d` resetting saved config, `r`
+  refreshing, and `Activity` supports `↑/↓`/`j/k` select, `f` status filter
+  cycling, `o`/`O` sorting and `r` refresh.
 - `About`: `u` checks for updates, `U` installs the available update and `a`
   toggles `Auto update check` (backed by `TEMPER_AUTO_UPDATE_CHECK`, default
   `1`). A silent startup check shows a clickable `[↑ vX.Y.Z]` warning pill in
   the header before `[i] About` when a newer release exists without surfacing
   transient offline errors; manual `u` keeps full status/errors.
 - Runner view: live wrapped logs, overall gauge, per-module status and elapsed
-  time; `↑/↓`/`PgUp`/`PgDn` scroll, `End` follows the tail, `Home` jumps to top.
+  time; `↑/↓`/`j/k`/`PgUp`/`PgDn` scroll, `End` follows the tail, `Home` jumps to top.
 - SSH verification countdown: after an SSH-changing run a modal shows the new
   port/user and a countdown. A successful new login turns it green; `Enter`/`y`
   confirms manually and `r` rolls back immediately.

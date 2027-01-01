@@ -3815,8 +3815,12 @@ impl App {
         }
         match self.diagnostics_sub {
             0 => match key.code {
-                KeyCode::Up => self.health.scroll = self.health.scroll.saturating_sub(1),
-                KeyCode::Down => self.health.scroll = self.health.scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.health.scroll = self.health.scroll.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.health.scroll = self.health.scroll.saturating_add(1)
+                }
                 KeyCode::PageUp => self.health.scroll = self.health.scroll.saturating_sub(10),
                 KeyCode::PageDown => self.health.scroll = self.health.scroll.saturating_add(10),
                 KeyCode::Home => self.health.scroll = 0,
@@ -3826,8 +3830,12 @@ impl App {
                 _ => {}
             },
             1 => match key.code {
-                KeyCode::Up => self.triage.scroll = self.triage.scroll.saturating_sub(1),
-                KeyCode::Down => self.triage.scroll = self.triage.scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.triage.scroll = self.triage.scroll.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.triage.scroll = self.triage.scroll.saturating_add(1)
+                }
                 KeyCode::PageUp => self.triage.scroll = self.triage.scroll.saturating_sub(10),
                 KeyCode::PageDown => self.triage.scroll = self.triage.scroll.saturating_add(10),
                 KeyCode::Home => self.triage.scroll = 0,
@@ -3837,8 +3845,12 @@ impl App {
                 _ => {}
             },
             _ => match key.code {
-                KeyCode::Up => self.tools.vps.scroll = self.tools.vps.scroll.saturating_sub(1),
-                KeyCode::Down => self.tools.vps.scroll = self.tools.vps.scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.tools.vps.scroll = self.tools.vps.scroll.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.tools.vps.scroll = self.tools.vps.scroll.saturating_add(1)
+                }
                 KeyCode::PageUp => self.tools.vps.scroll = self.tools.vps.scroll.saturating_sub(10),
                 KeyCode::PageDown => {
                     self.tools.vps.scroll = self.tools.vps.scroll.saturating_add(10)
@@ -5331,8 +5343,13 @@ impl App {
 
     fn key_users(&mut self, key: KeyEvent) {
         if self.users.accounts.is_empty() {
-            if key.code == KeyCode::Char('r') {
-                self.refresh_users();
+            match key.code {
+                KeyCode::Char('r') => self.refresh_users(),
+                KeyCode::Char('s') => {
+                    self.users.show_system = !self.users.show_system;
+                    self.refresh_users();
+                }
+                _ => {}
             }
             return;
         }
@@ -7279,12 +7296,12 @@ impl App {
             1 => self.key_container_list(key),
             2 => self.key_container_images(key),
             _ => match key.code {
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') => {
                     self.containers.runtime_selected =
                         self.containers.runtime_selected.saturating_sub(1);
                     self.containers.runtime_last_selected = None;
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') => {
                     self.containers.runtime_selected = (self.containers.runtime_selected + 1)
                         .min(RUNTIME_SETTINGS.len().saturating_sub(1));
                     self.containers.runtime_last_selected = None;
@@ -9739,8 +9756,10 @@ impl App {
             .map(|r| r.checks.len())
             .unwrap_or(0);
         match key.code {
-            KeyCode::Up => self.secaudit.selected = self.secaudit.selected.saturating_sub(1),
-            KeyCode::Down => {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.secaudit.selected = self.secaudit.selected.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
                 if len > 0 {
                     self.secaudit.selected = (self.secaudit.selected + 1).min(len - 1);
                 }
@@ -9822,8 +9841,10 @@ impl App {
                     }));
                 }
             }
-            KeyCode::Up => self.ssl_view.selected = self.ssl_view.selected.saturating_sub(1),
-            KeyCode::Down => {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.ssl_view.selected = self.ssl_view.selected.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
                 if !self.ssl_view.certs.is_empty() {
                     self.ssl_view.selected =
                         (self.ssl_view.selected + 1).min(self.ssl_view.certs.len() - 1);
@@ -17529,8 +17550,8 @@ impl App {
             KeyCode::Char('r') => {
                 self.refresh_system_force();
             }
-            KeyCode::Up => self.scroll_system(-1),
-            KeyCode::Down => self.scroll_system(1),
+            KeyCode::Up | KeyCode::Char('k') => self.scroll_system(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll_system(1),
             KeyCode::PageUp => self.scroll_system(-10),
             KeyCode::PageDown => self.scroll_system(10),
             KeyCode::Home => self.scroll_system_to(0),
@@ -17636,11 +17657,11 @@ impl App {
             self.services.selected = 0;
         }
         match key.code {
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 self.services.selected = self.services.selected.saturating_sub(1);
                 self.services.last_selected = None;
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if self.services.selected + 1 < len {
                     self.services.selected += 1;
                     self.services.last_selected = None;
@@ -17740,10 +17761,6 @@ impl App {
                     self.services.rx.is_some(),
                     Self::refresh_services,
                 );
-            }
-            KeyCode::Char('q') | KeyCode::Esc => {
-                self.should_quit = true;
-                self.aborted = self.last_run.is_none();
             }
             _ => {}
         }
@@ -17877,7 +17894,10 @@ impl App {
                 self.ensure_network_scope(crate::netinfo::NetScope::Ports);
             }
             KeyCode::Up => self.network.selected = self.network.selected.saturating_sub(1),
-            KeyCode::Down => self.network_move_selection(1),
+            KeyCode::Char('k') if self.network.subview != 1 => {
+                self.network.selected = self.network.selected.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.network_move_selection(1),
             KeyCode::PageUp => self.network_move_selection(-10),
             KeyCode::PageDown => self.network_move_selection(10),
             KeyCode::Home => self.network.selected = 0,
@@ -18481,11 +18501,11 @@ impl App {
                 _ => {}
             },
             LogsFocus::Viewer => match key.code {
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') => {
                     self.logs.auto_scroll = false;
                     self.logs.scroll = self.logs.scroll.saturating_sub(1);
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') => {
                     self.logs.auto_scroll = false;
                     self.logs.scroll = self.logs.scroll.saturating_add(1);
                 }
@@ -18687,10 +18707,10 @@ impl App {
     fn key_quick(&mut self, key: KeyEvent) {
         let total = QUICK_FIELDS.len() + 1;
         match key.code {
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 self.tools.quick.selected = self.tools.quick.selected.saturating_sub(1);
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if self.tools.quick.selected + 1 < total {
                     self.tools.quick.selected += 1;
                 }
@@ -19139,10 +19159,10 @@ impl App {
             .map(|p| p.candidates.len())
             .unwrap_or(0);
         match key.code {
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 self.tools.cleanup.cursor = self.tools.cleanup.cursor.saturating_sub(1);
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if self.tools.cleanup.cursor + 1 < len {
                     self.tools.cleanup.cursor += 1;
                 }
@@ -19236,8 +19256,12 @@ impl App {
 
     fn key_vps(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Up => self.tools.vps.scroll = self.tools.vps.scroll.saturating_sub(1),
-            KeyCode::Down => self.tools.vps.scroll = self.tools.vps.scroll.saturating_add(1),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.tools.vps.scroll = self.tools.vps.scroll.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.tools.vps.scroll = self.tools.vps.scroll.saturating_add(1)
+            }
             KeyCode::PageUp => self.tools.vps.scroll = self.tools.vps.scroll.saturating_sub(10),
             KeyCode::PageDown => self.tools.vps.scroll = self.tools.vps.scroll.saturating_add(10),
             KeyCode::Home => self.tools.vps.scroll = 0,
@@ -19260,10 +19284,10 @@ impl App {
                 self.tools.audit.sort_dir = self.tools.audit.sort_dir.toggle();
                 self.tools.audit.scroll = 0;
             }
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 self.tools.audit.selected = self.tools.audit.selected.saturating_sub(1);
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if self.tools.audit.selected + 1 < len {
                     self.tools.audit.selected += 1;
                 }
@@ -19296,12 +19320,12 @@ impl App {
 
     fn key_revert(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 if self.revert.index > 0 {
                     self.revert.index -= 1;
                 }
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 if self.revert.index + 1 < MODULE_ORDER.len() + 1 {
                     self.revert.index += 1;
                 }
@@ -19393,10 +19417,6 @@ impl App {
                     scroll: 0,
                 }));
             }
-            KeyCode::Char('q') | KeyCode::Esc => {
-                self.should_quit = true;
-                self.aborted = self.last_run.is_none();
-            }
             _ => {}
         }
     }
@@ -19448,26 +19468,30 @@ impl App {
                     scroll: 0,
                 }));
             }
-            KeyCode::Up => self.config_view.scroll = self.config_view.scroll.saturating_sub(1),
-            KeyCode::Down => self.config_view.scroll = self.config_view.scroll.saturating_add(1),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.config_view.scroll = self.config_view.scroll.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.config_view.scroll = self.config_view.scroll.saturating_add(1)
+            }
             KeyCode::PageUp => self.config_view.scroll = self.config_view.scroll.saturating_sub(10),
             KeyCode::PageDown => {
                 self.config_view.scroll = self.config_view.scroll.saturating_add(10);
             }
             KeyCode::Home => self.config_view.scroll = 0,
             KeyCode::Char('r') => self.refresh_config_view(),
-            KeyCode::Char('q') | KeyCode::Esc => {
-                self.should_quit = true;
-                self.aborted = self.last_run.is_none();
-            }
             _ => {}
         }
     }
 
     fn key_about(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Up => self.about_scroll = self.about_scroll.saturating_sub(1),
-            KeyCode::Down => self.about_scroll = self.about_scroll.saturating_add(1),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.about_scroll = self.about_scroll.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.about_scroll = self.about_scroll.saturating_add(1)
+            }
             KeyCode::PageUp => self.about_scroll = self.about_scroll.saturating_sub(10),
             KeyCode::PageDown => self.about_scroll = self.about_scroll.saturating_add(10),
             KeyCode::Home => self.about_scroll = 0,
@@ -19527,10 +19551,6 @@ impl App {
                     );
                 }
             }
-            KeyCode::Char('q') | KeyCode::Esc => {
-                self.should_quit = true;
-                self.aborted = self.last_run.is_none();
-            }
             _ => {}
         }
     }
@@ -19545,14 +19565,14 @@ impl App {
             return;
         };
         match key.code {
-            KeyCode::Up => {
+            KeyCode::Up | KeyCode::Char('k') => {
                 if r.auto_scroll {
                     r.log_scroll = max_scroll;
                 }
                 r.auto_scroll = false;
                 r.log_scroll = r.log_scroll.saturating_sub(1);
             }
-            KeyCode::Down => {
+            KeyCode::Down | KeyCode::Char('j') => {
                 r.auto_scroll = false;
                 r.log_scroll = (r.log_scroll + 1).min(max_scroll);
             }

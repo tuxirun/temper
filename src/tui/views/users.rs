@@ -69,7 +69,10 @@ fn render_accounts(frame: &mut Frame, area: Rect, app: &mut App) {
         let line = if app.users.rx.is_some() {
             loading_line(app, "Loading accounts")
         } else {
-            Line::from(Span::styled("No user accounts found.", theme::muted()))
+            Line::from(Span::styled(
+                "No user accounts found — press [s] System or [r] Refresh",
+                theme::muted(),
+            ))
         };
         frame.render_widget(Paragraph::new(line).style(theme::base()), inner);
         render_action_bar(
@@ -254,7 +257,7 @@ fn render_details(frame: &mut Frame, area: Rect, app: &mut App) {
                     loading_line(app, "Loading accounts")
                 } else {
                     Line::from(Span::styled(
-                        "Select an account to inspect it.",
+                        "Select an account to inspect it — press [r] to reload accounts.",
                         theme::muted(),
                     ))
                 };

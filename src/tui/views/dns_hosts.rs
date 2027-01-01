@@ -424,7 +424,10 @@ fn render_hosts(frame: &mut Frame, area: Rect, app: &mut App) {
             let line = if loading {
                 loading_line(app, "Loading host entries")
             } else {
-                Line::from(Span::styled("  no entries", theme::muted()))
+                Line::from(Span::styled(
+                    "  no entries — press [a] Add host or [r] Refresh",
+                    theme::muted(),
+                ))
             };
             lines.push(line);
         }

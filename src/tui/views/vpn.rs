@@ -156,7 +156,7 @@ fn render_interfaces(frame: &mut Frame, area: Rect, app: &mut App) {
             loading_line(app, "Reading WireGuard interfaces and configuration")
         } else {
             Line::from(Span::styled(
-                "No WireGuard interfaces configured.",
+                "No WireGuard interfaces configured — press [n] New or [r] Refresh",
                 theme::muted(),
             ))
         };
@@ -367,7 +367,10 @@ fn render_peers(frame: &mut Frame, area: Rect, app: &mut App) {
                 theme::warn(),
             ))
         } else {
-            Line::from(Span::styled("No WireGuard peers found.", theme::muted()))
+            Line::from(Span::styled(
+                "No WireGuard peers found — press [a] Add peer or [r] Refresh",
+                theme::muted(),
+            ))
         };
         frame.render_widget(Paragraph::new(line).style(theme::base()), body);
     } else {
@@ -470,15 +473,27 @@ fn render_peers(frame: &mut Frame, area: Rect, app: &mut App) {
 
 fn render_tunnels(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(snap) = app.vpn.snapshot.clone() else {
-        let block = frame_block("VPN / WireGuard — Tunnels", app);
+        let loading = app.vpn.rx.is_some();
+        let block = frame_block(
+            &title_with_spinner(app, "VPN / WireGuard — Tunnels", loading),
+            app,
+        );
         let inner = padded_inner(&block, area);
         frame.render_widget(block, area);
-        let line = if app.vpn.rx.is_some() {
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let chunks = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+        let line = if loading {
             loading_line(app, "Reading tunnel interfaces")
         } else {
-            Line::from(Span::styled("No VPN snapshot available.", theme::muted()))
+            Line::from(Span::styled(
+                "No VPN snapshot loaded — press [r] to refresh",
+                theme::muted(),
+            ))
         };
-        frame.render_widget(Paragraph::new(line).style(theme::base()), inner);
+        frame.render_widget(Paragraph::new(line).style(theme::base()), chunks[0]);
+        render_action_bar(frame, chunks[1], app, &[("[r] Refresh", "r")]);
         return;
     };
     let title = title_with_spinner(
@@ -521,7 +536,10 @@ fn render_tunnels(frame: &mut Frame, area: Rect, app: &mut App) {
         lines.push(table_header(&header));
         lines.push(table_divider(width));
         if snap.tunnels.is_empty() {
-            lines.push(Line::from(Span::styled("  none detected", theme::muted())));
+            lines.push(Line::from(Span::styled(
+                "  none detected — create one under Interfaces with [n] New",
+                theme::muted(),
+            )));
         }
         for tun in &snap.tunnels {
             let state_style = match tun.operstate.trim().to_ascii_lowercase().as_str() {
@@ -572,7 +590,7 @@ fn render_tunnels(frame: &mut Frame, area: Rect, app: &mut App) {
         lines.push(table_divider(width));
         if snap.services.is_empty() {
             lines.push(Line::from(Span::styled(
-                "  none active or installed",
+                "  none active or installed — press [r] Refresh",
                 theme::muted(),
             )));
         }

@@ -105,7 +105,10 @@ fn render_cron_tab(frame: &mut Frame, area: Rect, app: &mut App) {
             let line = if !app.tools.cron.loaded && loading {
                 loading_line(app, "Loading cron jobs")
             } else {
-                Line::from(Span::styled("No managed cron jobs.", theme::muted()))
+                Line::from(Span::styled(
+                    "No managed cron jobs yet — press [a] New or [r] Refresh",
+                    theme::muted(),
+                ))
             };
             visual.push((None, line));
         } else {
@@ -313,7 +316,10 @@ fn render_timers_tab(frame: &mut Frame, area: Rect, app: &mut App) {
         let line = if !app.tools.cron.timers_loaded && app.tools.cron.timers_rx.is_some() {
             loading_line(app, "Querying systemd timers")
         } else {
-            Line::from(Span::styled("No systemd timers found.", theme::muted()))
+            Line::from(Span::styled(
+                "No systemd timers found — press [r] Refresh",
+                theme::muted(),
+            ))
         };
         app.hitmap.add_scroll(chunks[0], ScrollArea::TimersList);
         app.scroll_max.insert(ScrollArea::TimersList, 0);

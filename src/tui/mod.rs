@@ -7264,4 +7264,251 @@ mod tests {
             bad.join("\n")
         );
     }
+
+    #[test]
+    fn network_idle_state_shows_refresh_hint_loading_spinner_and_clickable_refresh() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.switch_section(app::Section::Firewall);
+        app.network.snapshot = None;
+        app.network.rx = None;
+        let lines = frame_lines(&mut app, 100, 24);
+        let text = lines.join("\n");
+        assert!(
+            text.contains("No network snapshot loaded — press [r] to refresh"),
+            "{text}"
+        );
+        assert!(text.contains("[r] Refresh"), "{text}");
+        assert!(!text.contains("Collecting network data"), "{text}");
+        let y = lines
+            .iter()
+            .position(|line| line.contains("[r] Refresh"))
+            .unwrap_or_else(|| panic!("refresh action missing: {text}"));
+        let x = char_pos(&lines[y], "[r] Refresh");
+        assert_eq!(
+            app.hitmap.hit(x as u16, y as u16),
+            Some(&crate::tui::hitmap::HitAction::FooterKey("r".into()))
+        );
+        // The footer key synthesizes `r`, which starts a refresh.
+        app.handle_hit(crate::tui::hitmap::HitAction::FooterKey("r".into()));
+        assert!(app.network.rx.is_some());
+
+        let mut app = test_app();
+        app.switch_section(app::Section::Firewall);
+        app.network.snapshot = None;
+        let (_tx, rx) = std::sync::mpsc::channel::<(
+            crate::netinfo::NetScope,
+            crate::netinfo::NetworkSnapshot,
+        )>();
+        app.network.rx = Some(rx);
+        let text = frame_text(&mut app, 100, 24);
+        assert!(text.contains("Collecting network data"), "{text}");
+
+        // j/k navigation in Ports respects the subview guard and keeps k as kill.
+        app.switch_section(app::Section::Ports);
+        app.network.rx = None;
+        app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
+            ports: vec![
+                crate::netinfo::ListenPort {
+                    port: 80,
+                    proto: "tcp".into(),
+                    bind: "0.0.0.0".into(),
+                    process: "nginx (10)".into(),
+                    pid: 10,
+                    container: String::new(),
+                    firewall: "ALLOW".into(),
+                },
+                crate::netinfo::ListenPort {
+                    port: 443,
+                    proto: "tcp".into(),
+                    bind: "0.0.0.0".into(),
+                    process: "nginx (10)".into(),
+                    pid: 10,
+                    container: String::new(),
+                    firewall: "ALLOW".into(),
+                },
+            ],
+            ..Default::default()
+        });
+        app.network.selected = 0;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.network.selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.network.selected, 1);
+    }
+
+    #[test]
+    fn help_overlay_matches_updated_shortcuts() {
+        let mut app = test_app();
+        app.overlay = Some(app::Overlay::Help(app::HelpModal::default()));
+        let rows = frame_lines(&mut app, 160, 320);
+        let text = rows
+            .iter()
+            .map(|row| row.replace('│', " "))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in [
+            "m switch mode",
+            "k curated",
+            "A auto-updates",
+            "E EPEL (RHEL)",
+            "s services quick-picker",
+            "P ping",
+            "D Select only out-of-sync modules",
+            "F Select only failed modules",
+        ] {
+            assert!(normalized.contains(needle), "missing `{needle}` in help");
+        }
+    }
+
+    #[test]
+    fn j_k_navigation_works_in_kernel_limits_and_containers_runtime() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.switch_section(app::Section::Kernel);
+        app.kernel_sub = 2;
+        app.kernel.limits_selected = 0;
+        app.kernel.limits_last_selected = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.kernel.limits_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.kernel.limits_selected, 0);
+
+        app.switch_section(app::Section::Containers);
+        app.containers_sub = 3;
+        app.containers.runtime_selected = 0;
+        app.containers.runtime_last_selected = None;
+        app.handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(app.containers.runtime_selected, 1);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(app.containers.runtime_selected, 0);
+    }
+
+    #[test]
+    fn empty_states_are_actionable_and_narrow_rendering_is_clean() {
+        let mut app = test_app();
+
+        app.switch_section(app::Section::Firewall);
+        app.network.rx = None;
+        app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
+            firewall: Vec::new(),
+            firewall_backend: "ufw".into(),
+            firewall_status: "Status: active".into(),
+            firewall_active: true,
+            ..Default::default()
+        });
+        let text = frame_text(&mut app, 140, 24);
+        assert!(text.contains("No firewall rules yet"), "{text}");
+        assert!(text.contains("[a] Add rule"), "{text}");
+        assert!(text.contains("[r] Refresh"), "{text}");
+
+        app.switch_section(app::Section::Users);
+        app.users.rx = None;
+        app.users.accounts.clear();
+        let text = frame_text(&mut app, 140, 24);
+        assert!(text.contains("No user accounts found"), "{text}");
+        assert!(text.contains("[s] System"), "{text}");
+        assert!(text.contains("[r] Refresh"), "{text}");
+
+        app.switch_section(app::Section::Certs);
+        app.ssl_view.rx = None;
+        app.ssl_view.certbot_rx = None;
+        app.ssl_view.action_rx = None;
+        app.ssl_view.certs.clear();
+        app.ssl_view.certbot = Some(crate::ssl::CertbotStatus {
+            installed: true,
+            timer_active: true,
+        });
+        let text = frame_text(&mut app, 140, 24);
+        assert!(text.contains("No local certificates found"), "{text}");
+        assert!(text.contains("[n] Issue"), "{text}");
+        assert!(text.contains("[r] Rescan"), "{text}");
+
+        app.switch_section(app::Section::Vpn);
+        app.vpn.rx = None;
+        app.vpn.action_rx = None;
+        app.vpn.gen_rx = None;
+        app.vpn.psk_rx = None;
+        app.vpn.snapshot = Some(crate::vpn::VpnSnapshot {
+            wg_installed: true,
+            ..Default::default()
+        });
+        app.vpn_sub = 0;
+        let text = frame_text(&mut app, 140, 24);
+        assert!(
+            text.contains("No WireGuard interfaces configured"),
+            "{text}"
+        );
+        assert!(text.contains("[n] New"), "{text}");
+        assert!(text.contains("[r] Refresh"), "{text}");
+        app.vpn_sub = 1;
+        let text = frame_text(&mut app, 140, 24);
+        assert!(text.contains("No WireGuard peers found"), "{text}");
+        assert!(text.contains("[a] Add peer"), "{text}");
+
+        // Clean 80x24 rendering across updated sections and modals.
+        let mut app = test_app();
+        for section in [
+            app::Section::Firewall,
+            app::Section::Users,
+            app::Section::Certs,
+            app::Section::Vpn,
+            app::Section::Fail2ban,
+            app::Section::Services,
+            app::Section::Packages,
+            app::Section::Kernel,
+            app::Section::Containers,
+            app::Section::Cron,
+            app::Section::DnsHosts,
+            app::Section::Ports,
+            app::Section::Ssh,
+            app::Section::Storage,
+        ] {
+            app.switch_section(section);
+            app.overlay = None;
+            let _ = frame_text(&mut app, 80, 24);
+        }
+        app.overlay = Some(app::Overlay::Help(app::HelpModal::default()));
+        let _ = frame_text(&mut app, 80, 24);
+        app.overlay = Some(app::Overlay::Confirm(app::ConfirmModal {
+            title: "Confirm".into(),
+            lines: vec!["Are you sure?".into()],
+            action: app::ConfirmAction::Noop,
+            scroll: 0,
+        }));
+        let _ = frame_text(&mut app, 80, 24);
+    }
+
+    #[test]
+    fn setup_meta_dims_reboot_time_when_auto_reboot_is_off() {
+        let closed = std::collections::BTreeSet::new();
+        let mut settings = crate::config::Settings {
+            unattended_upgrades: "1".into(),
+            unattended_auto_reboot: "0".into(),
+            ..crate::config::Settings::default()
+        };
+        let dimmed_for = |settings: &crate::config::Settings| -> bool {
+            meta::build_tree(settings, settings, "security", &closed, "")
+                .into_iter()
+                .find_map(|row| match row {
+                    meta::TreeRow::Setting { meta, dimmed, .. }
+                        if meta.key == "unattended_reboot_time" =>
+                    {
+                        Some(dimmed)
+                    }
+                    _ => None,
+                })
+                .expect("unattended_reboot_time row")
+        };
+        assert!(
+            dimmed_for(&settings),
+            "reboot time must be dimmed when auto reboot is off"
+        );
+        settings.unattended_auto_reboot = "1".into();
+        assert!(
+            !dimmed_for(&settings),
+            "reboot time must be active when auto reboot is on"
+        );
+    }
 }

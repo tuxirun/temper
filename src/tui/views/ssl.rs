@@ -116,8 +116,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                 app,
                 "Scanning Let's Encrypt, Caddy, Nginx and Apache certificate paths",
             )
+        } else if certbot_missing {
+            Line::from(Span::styled(
+                "No local certificates found — press [I] Install certbot, [p] Probe or [r] Rescan",
+                theme::muted(),
+            ))
         } else {
-            Line::from(Span::styled("No local certificates found.", theme::muted()))
+            Line::from(Span::styled(
+                "No local certificates found — press [n] Issue, [p] Probe or [r] Rescan",
+                theme::muted(),
+            ))
         };
         app.scroll_max.insert(ScrollArea::ToolsBody, 0);
         app.hitmap.add_scroll(content_area, ScrollArea::ToolsBody);

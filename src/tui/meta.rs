@@ -31,6 +31,7 @@ pub struct SettingMeta {
     pub desc: &'static str,
     pub kind: SettingKind,
     pub hint: &'static str,
+    pub dim_if: Option<(&'static str, &'static [&'static str])>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -934,7 +935,17 @@ const fn m(
         desc,
         kind,
         hint,
+        dim_if: None,
     }
+}
+
+const fn with_dim_if(
+    mut meta: SettingMeta,
+    field: &'static str,
+    allowed: &'static [&'static str],
+) -> SettingMeta {
+    meta.dim_if = Some((field, allowed));
+    meta
 }
 
 const BOOL: SettingKind = SettingKind::Bool;
@@ -2112,15 +2123,19 @@ pub const METAS: &[SettingMeta] = &[
         BOOL,
         "1/0",
     ),
-    m(
-        "unattended_reboot_time",
-        "TEMPER_UNATTENDED_REBOOT_TIME",
-        "security",
-        "security_updates",
-        "Reboot time",
-        "Time of day for automatic reboot (HH:MM).",
-        SettingKind::SelectOrCustom(UNATTENDED_REBOOT_TIME_OPTS),
-        "HH:MM, default 02:00",
+    with_dim_if(
+        m(
+            "unattended_reboot_time",
+            "TEMPER_UNATTENDED_REBOOT_TIME",
+            "security",
+            "security_updates",
+            "Reboot time",
+            "Time of day for automatic reboot (HH:MM).",
+            SettingKind::SelectOrCustom(UNATTENDED_REBOOT_TIME_OPTS),
+            "HH:MM, default 02:00",
+        ),
+        "unattended_auto_reboot",
+        ONLY_ON,
     ),
     m(
         "epel_on_rhel",
@@ -2447,6 +2462,13 @@ fn group_dim_if(settings: &Settings, group: &GroupMeta) -> bool {
     }
 }
 
+fn setting_dim_if(settings: &Settings, meta: &SettingMeta) -> bool {
+    match meta.dim_if {
+        Some((field, allowed)) => !field_matches(settings, field, allowed),
+        None => false,
+    }
+}
+
 pub fn module_matches_filter(settings: &Settings, module: &str, filter: &str) -> bool {
     let filter = filter.trim().to_ascii_lowercase();
     if filter.is_empty() {
@@ -2631,7 +2653,7 @@ pub fn build_tree(
                 rows.push(TreeRow::Setting {
                     meta,
                     depth: 0,
-                    dimmed,
+                    dimmed: dimmed || setting_dim_if(settings, meta),
                     modified: setting_is_dirty(settings, baseline, meta.key),
                     last_child: emitted + idx + 1 == total,
                     leaf: true,
@@ -2651,7 +2673,7 @@ pub fn build_tree(
                 rows.push(TreeRow::Setting {
                     meta,
                     depth: 1,
-                    dimmed,
+                    dimmed: dimmed || setting_dim_if(settings, meta),
                     modified: setting_is_dirty(settings, baseline, meta.key),
                     last_child: idx + 1 == visible_children.len(),
                     leaf: false,
