@@ -137,6 +137,10 @@ Views:
 - `Setup`: modules on the left, settings tree on the right. `Space` toggles or
   cycles, `Enter` edits, `←`/`→`/`c` handle groups, `/` filters, `p` presets,
   `k` packages, `t` proxy targets, `R` resets a module, `r` opens the plan.
+  The manifest persists per-module `applied` / `failed` outcomes: applied
+  modules start unchecked, failed modules stay auto-queued with an inline
+  failure banner and `[F] Failed` quick-select, and editing any setting
+  auto-queues its module.
 - `Host & Time`: hostname, timezone, locale (`/etc/locale.conf` `LANG`, written with
   `localectl set-locale` or atomically) and NTP. `Space`/`Enter` edits the
   highlighted field, `s` syncs the clock, `r` refreshes the cached values,

@@ -2507,6 +2507,14 @@ pub enum RunStatus {
     Fail,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum ModuleState {
+    #[default]
+    None,
+    Applied,
+    Failed(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct RunnerModule {
     pub module: String,
@@ -2610,8 +2618,8 @@ pub struct App {
     pub selected: [bool; 9],
     /// Settings as last applied to the server: the dirty-tracking baseline.
     pub applied_settings: Settings,
-    /// Modules already executed / carrying managed state on this server.
-    pub applied_modules: [bool; 9],
+    /// Per-module persisted outcome / configured state on this server.
+    pub module_states: [ModuleState; 9],
     pub setup: SetupState,
     pub system_state: SystemState,
     pub health: HealthState,
@@ -2774,7 +2782,7 @@ impl App {
             active_tab: Tab::System,
             selected,
             applied_settings: Settings::default(),
-            applied_modules: [false; 9],
+            module_states: std::array::from_fn(|_| ModuleState::None),
             setup: SetupState {
                 module_idx: first_selected,
                 ..SetupState::default()
@@ -2847,7 +2855,27 @@ impl App {
             app.applied_settings = app.settings.clone();
         }
         app.refresh_target_user();
-        app.refresh_applied_modules();
+        app.refresh_module_states();
+        let any_configured = app
+            .module_states
+            .iter()
+            .any(|s| !matches!(s, ModuleState::None));
+        if any_configured {
+            for idx in 0..app.selected.len() {
+                app.selected[idx] = matches!(app.module_states[idx], ModuleState::Failed(_));
+            }
+            if let Some(idx) = app
+                .module_states
+                .iter()
+                .position(|s| matches!(s, ModuleState::Failed(_)))
+            {
+                app.setup.module_idx = idx;
+            } else if !app.selected[app.setup.module_idx] {
+                if let Some(first) = app.selected.iter().position(|b| *b) {
+                    app.setup.module_idx = first;
+                }
+            }
+        }
         app.network.remote_sort_col = 1;
         app.network.remote_sort_dir = crate::tui::hitmap::SortDir::Desc;
         app.tools.audit.sort_dir = crate::tui::hitmap::SortDir::Desc;
@@ -9593,7 +9621,7 @@ impl App {
         }
     }
 
-    fn refresh_applied_modules(&mut self) {
+    fn refresh_module_states(&mut self) {
         let manifest = crate::manifest::Manifest::load();
         let last: Vec<String> = if self.state_loaded {
             self.settings
@@ -9606,17 +9634,66 @@ impl App {
             Vec::new()
         };
         for (idx, module) in MODULE_ORDER.iter().enumerate() {
-            let has_managed_entries = manifest
-                .modules
-                .get(*module)
-                .map(|entry| {
-                    !entry.created.is_empty()
+            let state = match manifest.modules.get(*module) {
+                Some(entry) if entry.last_status == "failed" => {
+                    ModuleState::Failed(entry.last_error.clone())
+                }
+                Some(entry)
+                    if entry.last_status == "ok"
+                        || !entry.created.is_empty()
                         || !entry.modified.is_empty()
-                        || !entry.packages.is_empty()
-                })
-                .unwrap_or(false);
-            self.applied_modules[idx] =
-                has_managed_entries || (self.state_loaded && last.iter().any(|m| m == module));
+                        || !entry.packages.is_empty() =>
+                {
+                    ModuleState::Applied
+                }
+                _ => {
+                    if self.state_loaded && last.iter().any(|m| m == module) {
+                        ModuleState::Applied
+                    } else {
+                        ModuleState::None
+                    }
+                }
+            };
+            self.module_states[idx] = state;
+        }
+    }
+
+    fn copy_module_settings(&mut self, module: &str) {
+        for meta in meta::METAS.iter().filter(|m| m.module == module) {
+            let value = self.settings.get(meta.key).to_string();
+            self.applied_settings.set(meta.key, value);
+        }
+    }
+
+    fn reset_module_baseline(&mut self, module: &str) {
+        let defaults = Settings::default();
+        for meta in meta::METAS.iter().filter(|m| m.module == module) {
+            let value = defaults.get(meta.key).to_string();
+            self.applied_settings.set(meta.key, value);
+        }
+    }
+
+    fn sync_module_selection_for(&mut self, module: &str) {
+        let Some(idx) = MODULE_ORDER.iter().position(|m| *m == module) else {
+            return;
+        };
+        let dirty = meta::module_modified_count(&self.settings, &self.applied_settings, module);
+        if dirty > 0 {
+            self.selected[idx] = true;
+        } else {
+            let any_configured = self
+                .module_states
+                .iter()
+                .any(|s| !matches!(s, ModuleState::None));
+            if !matches!(self.module_states[idx], ModuleState::Failed(_)) && any_configured {
+                self.selected[idx] = false;
+            }
+        }
+    }
+
+    fn sync_module_selection_for_key(&mut self, key: &str) {
+        if let Some(meta) = meta::setting_meta_by_key(key) {
+            self.sync_module_selection_for(meta.module);
         }
     }
 
@@ -11480,6 +11557,7 @@ impl App {
         let current = self.settings.get(key);
         let next = if is_truthy(current) { "0" } else { "1" };
         self.settings.set(key, next);
+        self.sync_module_selection_for_key(key);
     }
 
     fn activate_tree_row(&mut self) {
@@ -11554,6 +11632,7 @@ impl App {
                         SettingKind::Enum(_) | SettingKind::SelectOrCustom(_)
                     ) {
                         meta::cycle_enum(&mut self.settings, meta, true);
+                        self.sync_module_selection_for_key(meta.key);
                     }
                 } else if open {
                     self.setup.collapsed.insert(group.id.to_string());
@@ -11571,6 +11650,7 @@ impl App {
                     SettingKind::Bool => self.toggle_bool_key(meta.key),
                     SettingKind::Enum(_) | SettingKind::SelectOrCustom(_) => {
                         meta::cycle_enum(&mut self.settings, meta, true);
+                        self.sync_module_selection_for_key(meta.key);
                     }
                     SettingKind::Text | SettingKind::Password | SettingKind::MultilineText => {
                         self.open_setting_input(meta)
@@ -11593,6 +11673,7 @@ impl App {
             let previous_admin = self.settings.admin_user.clone();
             let changed = meta::reset_setting(&mut self.settings, key);
             self.refresh_target_user_if_changed(&previous_admin);
+            self.sync_module_selection_for_key(key);
             if changed {
                 self.set_status(format!("Reset {} to default", key), StatusKind::Ok);
             } else {
@@ -13561,8 +13642,16 @@ impl App {
                 if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
                     modal.cursor = idx;
                 }
+                let mut module = None;
                 if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
                     modal.toggle(&mut self.settings, idx);
+                    module = Some(match modal.kind {
+                        ChecklistKind::ProxyTargets => "proxy",
+                        ChecklistKind::FirewallPresets => "security",
+                    });
+                }
+                if let Some(module) = module {
+                    self.sync_module_selection_for(module);
                 }
             }
             HitAction::CleanupRow(idx) => {
@@ -13706,6 +13795,7 @@ impl App {
                 match picked {
                     Some(Ok((key, value))) => {
                         self.settings.set(key, &value);
+                        self.sync_module_selection_for_key(key);
                         self.overlay = None;
                     }
                     Some(Err(meta)) => {
@@ -14382,6 +14472,7 @@ impl App {
                     } else if let Some(key) = modal.key.strip_prefix("runtime-setting:") {
                         let key = key.to_string();
                         self.settings.set(&key, &raw);
+                        self.sync_module_selection_for_key(&key);
                     } else if let Some(idx) = modal.key.strip_prefix("fail2ban-config:") {
                         if let Ok(idx) = idx.parse::<usize>() {
                             self.fail2ban.config.set(idx, &raw);
@@ -14802,6 +14893,7 @@ impl App {
                             self.refresh_target_user();
                             self.refresh_target_user_views();
                         }
+                        self.sync_module_selection_for_key(&key);
                     }
                 }
                 _ => {
@@ -14846,6 +14938,7 @@ impl App {
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         if let Some(opt) = options.get(modal.selected) {
                             self.settings.set(modal.meta.key, opt.value);
+                            self.sync_module_selection_for(modal.meta.module);
                         } else if allow_custom && modal.selected == options.len() {
                             let meta = modal.meta;
                             self.open_setting_input(meta);
@@ -15208,6 +15301,7 @@ impl App {
                         if modal.install_on_confirm && !install.is_empty() {
                             self.spawn_packages_action(PackagesAction::InstallMany(install));
                         } else {
+                            self.sync_module_selection_for("packages");
                             self.set_status(
                                 format!(
                                     "Saved {} package(s) to TEMPER_PACKAGES",
@@ -15241,6 +15335,15 @@ impl App {
                     KeyCode::Char(' ') | KeyCode::Enter => {
                         let cursor = modal.cursor;
                         modal.toggle(&mut self.settings, cursor);
+                        let module = match modal.kind {
+                            ChecklistKind::ProxyTargets => "proxy",
+                            ChecklistKind::FirewallPresets => {
+                                meta::setting_meta_by_key("firewall_ports")
+                                    .map(|m| m.module)
+                                    .unwrap_or("security")
+                            }
+                        };
+                        self.sync_module_selection_for(module);
                         self.overlay = Some(Overlay::Checklist(modal));
                     }
                     _ => self.overlay = Some(Overlay::Checklist(modal)),
@@ -15547,6 +15650,7 @@ impl App {
                 let previous_admin = self.settings.admin_user.clone();
                 let changed = meta::reset_module(&mut self.settings, &module);
                 self.refresh_target_user_if_changed(&previous_admin);
+                self.sync_module_selection_for(&module);
                 self.set_status(
                     format!("Reset {} setting(s) in {}", changed, module),
                     StatusKind::Ok,
@@ -16211,6 +16315,31 @@ impl App {
                 Focus::Tree => self.activate_tree_row(),
             },
             KeyCode::Backspace | KeyCode::Char('d') => self.reset_highlighted(),
+            KeyCode::Char('F') => {
+                let failed: Vec<usize> = MODULE_ORDER
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| matches!(self.module_states[*idx], ModuleState::Failed(_)))
+                    .map(|(idx, _)| idx)
+                    .collect();
+                if failed.is_empty() {
+                    self.set_status("No failed modules to retry", StatusKind::Info);
+                } else {
+                    self.selected = [false; 9];
+                    for idx in &failed {
+                        self.selected[*idx] = true;
+                    }
+                    if self.setup.module_idx != failed[0] {
+                        self.setup.selected_row = 0;
+                        self.setup.tree_scroll = 0;
+                    }
+                    self.setup.module_idx = failed[0];
+                    self.set_status(
+                        format!("Selected {} failed module(s) for retry", failed.len()),
+                        StatusKind::Warn,
+                    );
+                }
+            }
             KeyCode::Char('a') => {
                 self.selected = [true; 9];
                 self.set_status("All modules selected", StatusKind::Info);
@@ -18262,17 +18391,6 @@ impl App {
             self.set_status("No modules selected", StatusKind::Warn);
             return;
         }
-        if matches!(job, RunnerJob::Apply { .. }) {
-            self.settings.last_modules = selected.join(",");
-            if !self.dry_run && !self.no_state {
-                if let Err(e) = config::save_state(&mut self.settings, false, false) {
-                    self.set_status(
-                        format!("Saved config could not be written: {}", e),
-                        StatusKind::Warn,
-                    );
-                }
-            }
-        }
         let title = job.title().to_string();
         let mut ctx = if let Some(mut c) = self.pending_ctx.take() {
             c.settings = self.settings.clone();
@@ -18441,15 +18559,52 @@ impl App {
         }
     }
 
-    fn finish_run(&mut self, finished: RunFinished) {
+    pub(crate) fn finish_run(&mut self, finished: RunFinished) {
         self.settings = finished.settings.clone();
-        if finished.all_ok {
+        // A dry run changes nothing on disk: keep the real persisted module
+        // states and the current queue untouched.
+        if !finished.dry_run {
             if finished.revert {
-                self.applied_settings = Settings::default();
+                for outcome in &finished.outcomes {
+                    if !outcome.ok {
+                        continue;
+                    }
+                    if let Some(idx) = MODULE_ORDER.iter().position(|m| *m == outcome.module) {
+                        self.reset_module_baseline(&outcome.module);
+                        self.selected[idx] = false;
+                        self.module_states[idx] = ModuleState::None;
+                    }
+                }
             } else {
-                self.applied_settings = self.settings.clone();
+                for outcome in &finished.outcomes {
+                    if let Some(idx) = MODULE_ORDER.iter().position(|m| *m == outcome.module) {
+                        if outcome.ok {
+                            self.selected[idx] = false;
+                            self.copy_module_settings(&outcome.module);
+                            self.module_states[idx] = ModuleState::Applied;
+                        } else {
+                            self.selected[idx] = true;
+                            self.module_states[idx] =
+                                ModuleState::Failed(outcome.error.clone().unwrap_or_default());
+                        }
+                    }
+                }
             }
-            self.refresh_applied_modules();
+        }
+        if !finished.dry_run && !finished.revert {
+            let applied: Vec<String> = MODULE_ORDER
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| matches!(self.module_states[*idx], ModuleState::Applied))
+                .map(|(_, m)| m.to_string())
+                .collect();
+            self.settings.last_modules = applied.join(",");
+        }
+        if finished.dry_run || finished.revert {
+            self.refresh_module_states();
+        }
+        if !self.dry_run && !self.no_state {
+            let _ = config::save_state(&mut self.settings, false, false);
         }
         if !self.temp_dirs.contains(&finished.tmpdir) {
             self.temp_dirs.push(finished.tmpdir.clone());

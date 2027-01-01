@@ -3974,7 +3974,7 @@ mod tests {
         let mut app = test_app();
         app.switch_section(app::Section::Setup);
         app.applied_settings = app.settings.clone();
-        app.applied_modules = [false; 9];
+        app.module_states = std::array::from_fn(|_| app::ModuleState::None);
         let text = frame_text(&mut app, 140, 40);
         assert!(
             !text.contains('●'),
@@ -3984,7 +3984,7 @@ mod tests {
             !text.contains(" applied"),
             "no module should claim applied yet: {text}"
         );
-        app.applied_modules[app.setup.module_idx] = true;
+        app.module_states[app.setup.module_idx] = app::ModuleState::Applied;
         let rows = frame_lines(&mut app, 140, 40);
         let applied_line = rows
             .iter()
@@ -4014,6 +4014,115 @@ mod tests {
         }
         let text = frame_text(&mut app, 140, 40);
         assert!(text.contains("●1"), "dirty count missing: {text}");
+    }
+
+    #[test]
+    fn setup_failed_module_renders_badge_banner_and_retry_action() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.switch_section(app::Section::Setup);
+        app.module_states[8] = app::ModuleState::Failed("compose plugin missing".into());
+        app.module_states[1] = app::ModuleState::Applied;
+        app.setup.module_idx = 8;
+        app.setup.focus = app::Focus::Tree;
+        app.nav_focus = app::NavFocus::Content;
+        let (buffer, text) = frame_cells(&mut app, 140, 40);
+        assert!(text.contains("[F] Failed"), "{text}");
+        assert!(
+            text.contains("Last run failed: compose plugin missing"),
+            "{text}"
+        );
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(140)
+            .map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect();
+        let (y, line) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.contains("containers") && line.contains("failed"))
+            .unwrap_or_else(|| panic!("failed containers badge missing: {text}"));
+        let x = line[..line.find("failed").unwrap()].chars().count();
+        assert_eq!(buffer.content()[y * 140 + x].fg, crate::tui::theme::ERR);
+
+        app.selected = [false; 9];
+        app.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::NONE));
+        for (idx, selected) in app.selected.iter().enumerate() {
+            assert_eq!(*selected, idx == 8, "selected state at {idx}");
+        }
+    }
+
+    #[test]
+    fn finish_run_partial_failure_unqueues_ok_and_keeps_failed_queued() {
+        let mut app = test_app();
+        app.selected[6] = true;
+        app.selected[8] = true;
+        let mut finished_settings = app.settings.clone();
+        finished_settings.ssh_port = "2222".into();
+        app.finish_run(app::RunFinished {
+            settings: finished_settings,
+            selected: app.selected_modules(),
+            outcomes: vec![
+                crate::modules::ModuleOutcome {
+                    module: "ssh".into(),
+                    ok: true,
+                    elapsed_ms: 0,
+                    error: None,
+                },
+                crate::modules::ModuleOutcome {
+                    module: "containers".into(),
+                    ok: false,
+                    elapsed_ms: 0,
+                    error: Some("compose failed".into()),
+                },
+            ],
+            all_ok: false,
+            backup_initialized: false,
+            backup_root: std::path::PathBuf::new(),
+            log_file: None,
+            reboot_required: false,
+            ssh_port_effective: "2222".into(),
+            dry_run: false,
+            tmpdir: std::path::PathBuf::new(),
+            ssh_guard_armed: false,
+            revert: false,
+            full_uninstall: false,
+        });
+        assert!(!app.selected[6]);
+        assert_eq!(app.module_states[6], app::ModuleState::Applied);
+        assert_eq!(app.applied_settings.get("ssh_port"), "2222");
+        assert!(app.selected[8]);
+        assert_eq!(
+            app.module_states[8],
+            app::ModuleState::Failed("compose failed".into())
+        );
+    }
+
+    #[test]
+    fn setup_edit_auto_queues_and_reset_unqueues_applied_module() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.switch_section(app::Section::Setup);
+        app.setup.module_idx = 1;
+        app.module_states[1] = app::ModuleState::Applied;
+        app.selected[1] = false;
+        app.applied_settings = app.settings.clone();
+        app.setup.selected_row = app
+            .current_tree_rows()
+            .iter()
+            .position(|row| {
+                matches!(
+                    row,
+                    crate::tui::meta::TreeRow::Setting { meta, .. } if meta.key == "auto_update_check"
+                )
+            })
+            .expect("auto_update_check row");
+        app.setup.focus = app::Focus::Tree;
+        app.nav_focus = app::NavFocus::Content;
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(app.selected[1]);
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert!(!app.selected[1]);
     }
 
     #[test]

@@ -87,6 +87,7 @@ pub fn run_selected(
         if ok {
             ctx.mark_module_applied(module);
         }
+        ctx.manifest.record_run_result(module, ok, error.as_deref());
         if let Err(e) = ctx.save_manifest() {
             ctx.log.warn(&format!("Could not update manifest: {}", e));
         }

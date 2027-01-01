@@ -2290,6 +2290,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  k               Packages checklist (TEMPER_PACKAGES)",
         "  t               Proxy Targets checklist (when on the proxy module)",
         "  a / n           Select all / no modules",
+        "  F               Select only failed modules for retry (when a module failed)",
         "",
         "SETUP — SETTINGS TREE",
         "  ↑ / ↓           Move between settings and groups",

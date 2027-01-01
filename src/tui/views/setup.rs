@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use crate::sys::MODULE_ORDER;
-use crate::tui::app::{App, Focus};
+use crate::tui::app::{App, Focus, ModuleState};
 use crate::tui::hitmap::{HitAction, ScrollArea};
 use crate::tui::meta::{self, SettingKind, SettingMeta, TreeRow};
 use crate::tui::theme;
@@ -50,10 +50,14 @@ fn module_row_spans(app: &App, module: &'static str) -> Vec<Span<'static>> {
     let mut spans = vec![
         Span::styled(
             format!("{} ", check),
-            fg(if selected { theme::OK } else { theme::MUTED }),
+            fg(if selected {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            }),
         ),
         Span::styled(
-            format!("{:<11}", info.map(|i| i.short).unwrap_or(module)),
+            format!("{:<10} ", info.map(|i| i.short).unwrap_or(module)),
             if selected {
                 fg(theme::TEXT).add_modifier(ratatui::style::Modifier::BOLD)
             } else {
@@ -61,12 +65,24 @@ fn module_row_spans(app: &App, module: &'static str) -> Vec<Span<'static>> {
             },
         ),
     ];
-    if modified > 0 {
+    if matches!(app.module_states[idx], ModuleState::Failed(_)) {
+        spans.push(Span::styled(
+            "failed".to_string(),
+            fg(theme::ERR).add_modifier(Modifier::BOLD),
+        ));
+        if modified > 0 {
+            spans.push(Span::styled(" ".to_string(), Style::default()));
+            spans.push(Span::styled(
+                format!("{}{}", g.modified_dot(), modified),
+                fg(theme::WARN).add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else if modified > 0 {
         spans.push(Span::styled(
             format!("{}{}", g.modified_dot(), modified),
             fg(theme::WARN).add_modifier(ratatui::style::Modifier::BOLD),
         ));
-    } else if app.applied_modules[idx] {
+    } else if matches!(app.module_states[idx], ModuleState::Applied) {
         spans.push(Span::styled("applied".to_string(), fg(theme::OK)));
     }
     spans
@@ -414,7 +430,44 @@ fn render_tree(frame: &mut Frame, area: Rect, app: &mut App) {
     if inner.height == 0 || inner.width == 0 {
         return;
     }
-    let rows_area = inner;
+    let mut rows_area = inner;
+    if let ModuleState::Failed(err) = &app.module_states[app.setup.module_idx] {
+        let err = err.trim();
+        let glyph = if app.glyphs.utf8 { "✗" } else { "x" };
+        let message = if err.is_empty() {
+            format!("{glyph} Last run failed — press [r] to retry")
+        } else {
+            format!("{glyph} Last run failed: {err} — press [r] to retry")
+        };
+        let chunks = wrap_styled_spans(
+            vec![Span::styled(
+                message,
+                fg(theme::ERR).add_modifier(Modifier::BOLD),
+            )],
+            inner.width as usize,
+        );
+        let mut banner: Vec<Line<'static>> = chunks.into_iter().map(Line::from).collect();
+        banner.push(Line::from(Span::styled(
+            "─".repeat(inner.width as usize),
+            theme::border(),
+        )));
+        let banner_h = (banner.len() as u16).min(inner.height);
+        if banner_h > 0 {
+            frame.render_widget(
+                Paragraph::new(banner).style(theme::base()),
+                Rect::new(inner.x, inner.y, inner.width, banner_h),
+            );
+            rows_area = Rect::new(
+                inner.x,
+                inner.y + banner_h,
+                inner.width,
+                inner.height.saturating_sub(banner_h),
+            );
+        }
+    }
+    if rows_area.height == 0 {
+        return;
+    }
     let rows = app.current_tree_rows();
     let row_h = rows_area.height as usize;
     let selected_row = app.setup.selected_row;
@@ -544,6 +597,20 @@ fn render_setup_actions(frame: &mut Frame, area: Rect, app: &mut App) {
             HitAction::FooterKey("R".into()),
         ),
     ];
+    if app
+        .module_states
+        .iter()
+        .any(|s| matches!(s, ModuleState::Failed(_)))
+    {
+        entries.insert(
+            1,
+            (
+                "[F] Failed".to_string(),
+                theme::err(),
+                HitAction::FooterKey("F".into()),
+            ),
+        );
+    }
     if app.current_module() == "proxy" {
         entries.push((
             "[o] Proxy ON".to_string(),

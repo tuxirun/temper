@@ -32,6 +32,10 @@ pub struct ModuleManifest {
     pub packages: Vec<String>,
     #[serde(default)]
     pub meta: BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_status: String,
+    #[serde(default)]
+    pub last_error: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,6 +114,10 @@ impl Manifest {
             for (k, v) in &incoming.meta {
                 entry.meta.entry(k.clone()).or_insert_with(|| v.clone());
             }
+            if !incoming.last_status.is_empty() {
+                entry.last_status = incoming.last_status.clone();
+                entry.last_error = incoming.last_error.clone();
+            }
         }
     }
 
@@ -156,6 +164,25 @@ impl Manifest {
         self.module_mut(name)
             .meta
             .insert(key.to_string(), value.to_string());
+    }
+
+    /// Record the outcome of the latest module run so the TUI can show
+    /// `applied` / `failed` states and auto-queue failed modules for retry.
+    pub fn record_run_result(&mut self, module: &str, ok: bool, error: Option<&str>) {
+        let entry = self.module_mut(module);
+        if ok {
+            entry.last_status = "ok".to_string();
+            entry.last_error.clear();
+        } else {
+            entry.last_status = "failed".to_string();
+            entry.last_error = error
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
     }
 
     pub fn remove_module(&mut self, name: &str) -> Option<ModuleManifest> {
@@ -241,6 +268,52 @@ mod tests {
         };
         kept.merge(&incoming);
         assert_eq!(kept.preset_name, "Fresh VPS Recommended");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_run_result_roundtrips_ok_and_failed_and_remove_clears() {
+        let dir =
+            std::env::temp_dir().join(format!("temper-manifest-run-result-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("manifest.toml");
+
+        let mut m = Manifest::default();
+        m.record_run_result("ssh", true, Some("ignored"));
+        m.record_run_result("security", false, Some("boom\nsecond line"));
+        assert_eq!(m.entry("ssh").unwrap().last_status, "ok");
+        assert!(m.entry("ssh").unwrap().last_error.is_empty());
+        assert_eq!(m.entry("security").unwrap().last_status, "failed");
+        assert_eq!(m.entry("security").unwrap().last_error, "boom");
+        m.save_to(&path).unwrap();
+
+        let mut loaded = Manifest::load_from(&path);
+        assert_eq!(loaded.entry("ssh").unwrap().last_status, "ok");
+        assert_eq!(loaded.entry("security").unwrap().last_status, "failed");
+        assert_eq!(loaded.entry("security").unwrap().last_error, "boom");
+        // A later successful run clears the failure.
+        loaded.record_run_result("security", true, None);
+        assert_eq!(loaded.entry("security").unwrap().last_status, "ok");
+        assert!(loaded.entry("security").unwrap().last_error.is_empty());
+        // remove_module clears the recorded outcome with the entry.
+        loaded.remove_module("security");
+        assert!(loaded.entry("security").is_none());
+
+        // A module that fails before touching any files or packages still
+        // persists its failed outcome.
+        let mut fresh = Manifest::default();
+        fresh.record_run_result("containers", false, Some("no runtime installed"));
+        fresh.save_to(&path).unwrap();
+        let reloaded = Manifest::load_from(&path);
+        assert_eq!(reloaded.entry("containers").unwrap().last_status, "failed");
+        assert_eq!(
+            reloaded.entry("containers").unwrap().last_error,
+            "no runtime installed"
+        );
+        assert!(reloaded.entry("containers").unwrap().created.is_empty());
+        assert!(reloaded.entry("containers").unwrap().modified.is_empty());
+        assert!(reloaded.entry("containers").unwrap().packages.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
