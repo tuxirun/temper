@@ -543,9 +543,7 @@ fn gather_keys(ctx: &mut Ctx, dir: &Path) -> usize {
 }
 
 fn install_keys(ctx: &mut Ctx) -> Result<()> {
-    let target = if !ctx.settings.ssh_key_target_user.is_empty() {
-        ctx.settings.ssh_key_target_user.clone()
-    } else if !ctx.admin_user_effective.is_empty() {
+    let target = if !ctx.admin_user_effective.is_empty() {
         ctx.admin_user_effective.clone()
     } else if !ctx.target_user().is_root {
         ctx.target_user().name.clone()
@@ -2021,9 +2019,7 @@ pub fn summary(settings: &Settings) -> String {
             "  Target user: root (system / root account only; non-root user creation skipped)\n",
         );
     }
-    let target = if !settings.ssh_key_target_user.is_empty() {
-        settings.ssh_key_target_user.as_str()
-    } else if !target_user.is_root {
+    let target = if !target_user.is_root {
         target_user.name.as_str()
     } else {
         "root"

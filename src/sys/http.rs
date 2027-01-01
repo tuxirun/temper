@@ -68,16 +68,25 @@ pub fn download_bytes(url: &str, proxy_url: Option<&str>) -> Result<Vec<u8>> {
         .call()
         .with_context(|| format!("Request to {} failed", url))?;
     resp.body_mut()
+        .with_config()
+        .limit(256 * 1024 * 1024)
         .read_to_vec()
         .with_context(|| format!("Failed to read response from {}", url))
 }
 
 pub fn download_to(url: &str, dest: &Path, proxy_url: Option<&str>) -> Result<()> {
-    let bytes = download_bytes(url, proxy_url)?;
+    let agent = build_agent(proxy_url)?;
+    let mut resp = agent
+        .get(url)
+        .call()
+        .with_context(|| format!("Request to {} failed", url))?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(dest, bytes).with_context(|| format!("Failed to write {}", dest.display()))?;
+    let mut file = std::fs::File::create(dest)
+        .with_context(|| format!("Failed to create {}", dest.display()))?;
+    std::io::copy(&mut resp.body_mut().as_reader(), &mut file)
+        .with_context(|| format!("Failed to write {}", dest.display()))?;
     Ok(())
 }
 

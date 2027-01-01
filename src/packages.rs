@@ -283,36 +283,45 @@ fn capture_checked(program: &str, args: &[&str]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-fn mgr_for_env(ctx: &Ctx) -> Option<&'static str> {
-    match ctx.env.pkg_mgr.as_str() {
+/// Prefer the package manager implied by the detected OS environment before
+/// falling back to PATH detection. Pure so the decision is unit testable.
+pub fn select_pkg_mgr(env_mgr: &str, have_apt: bool, have_dnf: bool) -> Option<&'static str> {
+    match env_mgr.trim() {
         "apt" => Some("apt"),
         "dnf" => Some("dnf"),
-        _ if have("apt-get") => Some("apt"),
-        _ if have("dnf") => Some("dnf"),
+        _ if have_apt => Some("apt"),
+        _ if have_dnf => Some("dnf"),
         _ => None,
     }
 }
 
+fn mgr_for_env(ctx: &Ctx) -> Option<&'static str> {
+    select_pkg_mgr(&ctx.env.pkg_mgr, have("apt-get"), have("dnf"))
+}
+
 fn detect_mgr() -> Option<&'static str> {
-    if have("apt-get") || have("apt") {
-        Some("apt")
-    } else if have("dnf") {
-        Some("dnf")
-    } else {
-        None
-    }
+    select_pkg_mgr(
+        &crate::sys::EnvInfo::detect().pkg_mgr,
+        have("apt-get"),
+        have("dnf"),
+    )
 }
 
 /// Collect available package updates. Runs subprocesses: call on a worker thread.
 pub fn collect_updates() -> Vec<UpdatePkg> {
     let mut rows = Vec::new();
-    if let Some(text) = capture("apt", &["list", "--upgradable"]) {
-        rows.extend(parse_apt_upgradable(&text));
-    }
-    if rows.is_empty() && (have("dnf") || detect_mgr() == Some("dnf")) {
-        if let Some(text) = capture("dnf", &["-q", "check-update"]) {
-            rows.extend(parse_dnf_updates(&text));
+    match detect_mgr() {
+        Some("apt") => {
+            if let Some(text) = capture("apt", &["list", "--upgradable"]) {
+                rows.extend(parse_apt_upgradable(&text));
+            }
         }
+        Some("dnf") => {
+            if let Some(text) = capture("dnf", &["-q", "check-update"]) {
+                rows.extend(parse_dnf_updates(&text));
+            }
+        }
+        _ => {}
     }
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     rows
@@ -373,43 +382,45 @@ pub fn parse_dnf_versionlocks(text: &str) -> BTreeSet<String> {
 }
 
 fn installed_holds() -> BTreeSet<String> {
-    if have("apt-mark") {
-        capture("apt-mark", &["showhold"])
+    match detect_mgr() {
+        Some("apt") => capture("apt-mark", &["showhold"])
             .map(|t| parse_apt_holds(&t))
-            .unwrap_or_default()
-    } else if have("dnf") {
-        capture("dnf", &["-q", "versionlock", "list"])
+            .unwrap_or_default(),
+        Some("dnf") => capture("dnf", &["-q", "versionlock", "list"])
             .map(|t| parse_dnf_versionlocks(&t))
-            .unwrap_or_default()
-    } else {
-        BTreeSet::new()
+            .unwrap_or_default(),
+        _ => BTreeSet::new(),
     }
 }
 
 /// Collect installed packages. Runs subprocesses: call on a worker thread.
 pub fn collect_installed() -> Vec<InstalledPkg> {
     let mut rows = Vec::new();
-    if have("dpkg-query") {
-        if let Some(text) = capture(
-            "dpkg-query",
-            &[
-                "-W",
-                "-f=${Package}\t${Version}\t${Architecture}\t${binary:Summary}\n",
-            ],
-        ) {
-            rows.extend(parse_dpkg_installed(&text));
+    match detect_mgr() {
+        Some("apt") => {
+            if let Some(text) = capture_checked(
+                "dpkg-query",
+                &[
+                    "-W",
+                    "-f=${Package}\t${Version}\t${Architecture}\t${binary:Summary}\n",
+                ],
+            ) {
+                rows.extend(parse_dpkg_installed(&text));
+            }
         }
-    } else if have("rpm") {
-        if let Some(text) = capture(
-            "rpm",
-            &[
-                "-qa",
-                "--qf",
-                "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SUMMARY}\n",
-            ],
-        ) {
-            rows.extend(parse_rpm_installed(&text));
+        Some("dnf") => {
+            if let Some(text) = capture_checked(
+                "rpm",
+                &[
+                    "-qa",
+                    "--qf",
+                    "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SUMMARY}\n",
+                ],
+            ) {
+                rows.extend(parse_rpm_installed(&text));
+            }
         }
+        _ => {}
     }
     let holds = installed_holds();
     for row in &mut rows {
@@ -437,13 +448,12 @@ pub fn toggle_hold_pkg(ctx: &mut Ctx, name: &str, hold: bool) -> Result<String> 
             name
         ));
     }
-    let result = if have("apt-mark") {
-        ctx.run_cmd(
+    let result = match mgr_for_env(ctx) {
+        Some("apt") => ctx.run_cmd(
             &format!("{} package {}", if hold { "Hold" } else { "Unhold" }, name),
             &["apt-mark", if hold { "hold" } else { "unhold" }, name],
-        )
-    } else if have("dnf") {
-        ctx.run_cmd(
+        ),
+        Some("dnf") => ctx.run_cmd(
             &format!("{} package {}", if hold { "Hold" } else { "Unhold" }, name),
             &[
                 "dnf",
@@ -451,9 +461,8 @@ pub fn toggle_hold_pkg(ctx: &mut Ctx, name: &str, hold: bool) -> Result<String> 
                 if hold { "add" } else { "delete" },
                 name,
             ],
-        )
-    } else {
-        Err(anyhow!("no supported package manager found"))
+        ),
+        _ => Err(anyhow!("no supported package manager found")),
     };
     audit::append(
         "packages",
@@ -483,26 +492,29 @@ pub fn inspect_pkg(name: &str) -> Result<String> {
     if cfg!(test) {
         return Err(anyhow!("no metadata found for '{}'", name));
     }
+    let mgr = detect_mgr();
     let mut out = String::new();
-    if have("apt-cache") {
-        if let Some(text) = capture_checked("apt-cache", &["show", name]) {
-            out.push_str(&text);
+    match mgr {
+        Some("apt") => {
+            if let Some(text) = capture_checked("apt-cache", &["show", name]) {
+                out.push_str(&text);
+            }
         }
-    } else if have("rpm") {
-        if let Some(text) = capture_checked("rpm", &["-qi", name]) {
-            out.push_str(&text);
+        Some("dnf") => {
+            if let Some(text) = capture_checked("rpm", &["-qi", name]) {
+                out.push_str(&text);
+            }
         }
+        _ => {}
     }
     // Only enrich a package we could actually identify.
     if out.trim().is_empty() {
         return Err(anyhow!("no metadata found for '{}'", name));
     }
-    let files = if have("dpkg") {
-        capture_checked("dpkg", &["-L", name])
-    } else if have("rpm") {
-        capture_checked("rpm", &["-ql", name])
-    } else {
-        None
+    let files = match mgr {
+        Some("apt") => capture_checked("dpkg", &["-L", name]),
+        Some("dnf") => capture_checked("rpm", &["-ql", name]),
+        _ => None,
     };
     if let Some(files) = files {
         let lines: Vec<&str> = files.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -600,12 +612,10 @@ pub fn validate_search_query(query: &str) -> Result<()> {
 pub fn search_repos(query: &str) -> Result<Vec<(String, String)>> {
     validate_search_query(query)?;
     let query = query.trim();
-    let text = if have("apt-cache") {
-        capture("apt-cache", &["search", "--", query])
-    } else if have("dnf") {
-        capture("dnf", &["search", "-q", query])
-    } else {
-        None
+    let text = match detect_mgr() {
+        Some("apt") => capture("apt-cache", &["search", "--", query]),
+        Some("dnf") => capture("dnf", &["search", "-q", query]),
+        _ => None,
     };
     let mut rows = parse_search_output(&text.unwrap_or_default());
     rows.truncate(60);
@@ -802,65 +812,68 @@ pub fn parse_yum_repos(text: &str, source: &str, file_enabled: bool) -> Vec<Repo
 /// worker thread when possible (cheap, no subprocesses).
 pub fn collect_repos() -> Vec<RepoEntry> {
     let mut out = Vec::new();
-    if Path::new("/etc/apt").exists() || have("apt-get") {
-        for path in ["/etc/apt/sources.list", "/etc/apt/sources.list.d"] {
-            let p = Path::new(path);
-            if p.is_file() {
-                if let Ok(text) = fs::read_to_string(p) {
-                    out.extend(parse_apt_source_lines(&text, path, true));
-                }
-            } else if p.is_dir() {
-                let mut files: Vec<PathBuf> = fs::read_dir(p)
-                    .map(|rd| rd.flatten().map(|e| e.path()).collect())
-                    .unwrap_or_default();
-                files.sort();
-                for file in files {
-                    if !file.is_file() {
-                        continue;
+    match detect_mgr() {
+        Some("apt") => {
+            for path in ["/etc/apt/sources.list", "/etc/apt/sources.list.d"] {
+                let p = Path::new(path);
+                if p.is_file() {
+                    if let Ok(text) = fs::read_to_string(p) {
+                        out.extend(parse_apt_source_lines(&text, path, true));
                     }
-                    let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    let (base, file_enabled) =
-                        if let Some(stripped) = name.strip_suffix(".disabled") {
-                            (stripped, false)
-                        } else {
-                            (name, true)
+                } else if p.is_dir() {
+                    let mut files: Vec<PathBuf> = fs::read_dir(p)
+                        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                        .unwrap_or_default();
+                    files.sort();
+                    for file in files {
+                        if !file.is_file() {
+                            continue;
+                        }
+                        let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                            continue;
                         };
-                    let source = file.to_string_lossy().to_string();
-                    let Ok(text) = fs::read_to_string(&file) else {
-                        continue;
-                    };
-                    if base.ends_with(".list") {
-                        out.extend(parse_apt_source_lines(&text, &source, file_enabled));
-                    } else if base.ends_with(".sources") {
-                        out.extend(parse_deb822_sources(&text, &source, file_enabled));
+                        let (base, file_enabled) =
+                            if let Some(stripped) = name.strip_suffix(".disabled") {
+                                (stripped, false)
+                            } else {
+                                (name, true)
+                            };
+                        let source = file.to_string_lossy().to_string();
+                        let Ok(text) = fs::read_to_string(&file) else {
+                            continue;
+                        };
+                        if base.ends_with(".list") {
+                            out.extend(parse_apt_source_lines(&text, &source, file_enabled));
+                        } else if base.ends_with(".sources") {
+                            out.extend(parse_deb822_sources(&text, &source, file_enabled));
+                        }
                     }
                 }
             }
         }
-    }
-    if Path::new("/etc/yum.repos.d").is_dir() {
-        let mut files: Vec<PathBuf> = fs::read_dir("/etc/yum.repos.d")
-            .map(|rd| rd.flatten().map(|e| e.path()).collect())
-            .unwrap_or_default();
-        files.sort();
-        for file in files {
-            if !file.is_file() {
-                continue;
-            }
-            let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !name.ends_with(".repo") && !name.ends_with(".repo.disabled") {
-                continue;
-            }
-            let file_enabled = !name.ends_with(".disabled");
-            let source = file.to_string_lossy().to_string();
-            if let Ok(text) = fs::read_to_string(&file) {
-                out.extend(parse_yum_repos(&text, &source, file_enabled));
+        Some("dnf") if Path::new("/etc/yum.repos.d").is_dir() => {
+            let mut files: Vec<PathBuf> = fs::read_dir("/etc/yum.repos.d")
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            files.sort();
+            for file in files {
+                if !file.is_file() {
+                    continue;
+                }
+                let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.ends_with(".repo") && !name.ends_with(".repo.disabled") {
+                    continue;
+                }
+                let file_enabled = !name.ends_with(".disabled");
+                let source = file.to_string_lossy().to_string();
+                if let Ok(text) = fs::read_to_string(&file) {
+                    out.extend(parse_yum_repos(&text, &source, file_enabled));
+                }
             }
         }
+        _ => {}
     }
     out
 }
@@ -1554,6 +1567,16 @@ pub fn remove_repo(ctx: &mut Ctx, repo: &RepoEntry) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_pkg_mgr_is_preferred_over_path_detection() {
+        assert_eq!(select_pkg_mgr("dnf", true, true), Some("dnf"));
+        assert_eq!(select_pkg_mgr("apt", true, true), Some("apt"));
+        assert_eq!(select_pkg_mgr("", true, false), Some("apt"));
+        assert_eq!(select_pkg_mgr("", false, true), Some("dnf"));
+        assert_eq!(select_pkg_mgr("unknown", true, true), Some("apt"));
+        assert_eq!(select_pkg_mgr("", false, false), None);
+    }
 
     #[test]
     fn apt_upgradable_lines_parse_with_security_flag() {

@@ -2349,7 +2349,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  VPN: ←/→ Interfaces|Peers|Tunnels; Interfaces: n new, e edit, s up/down, E boot, v view (redacted), x delete, r refresh",
         "  Peers: a add, e edit, c client cfg, x remove, g gen key, r refresh | Wizards: ↑↓ field, Enter edit/cycle, g gen key, p gen PSK, c save, Esc cancel",
         "  Certs: p probe, n issue, R renew, x delete (LE only), r rescan | Audit: f fix, r rescan | Revert: p/r/u",
-        "  About: u check for updates, U update, I install/reinstall",
+        "  About: a auto-check, u check for updates, U update, I install/reinstall",
         "",
         "SSH VERIFICATION COUNTDOWN",
         "  Enter / y       Confirm the new SSH login manually and disarm guard",

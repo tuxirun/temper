@@ -382,10 +382,42 @@ fn firewall_configure_docker_protection_with(ctx: &mut Ctx, docker_is_shim: bool
 }
 
 fn fail2ban_install(ctx: &mut Ctx) -> Result<()> {
-    if pkg_is_installed(ctx, "fail2ban") {
+    let rhel = ctx.env.os_family == "rhel";
+    let already_installed = if rhel {
+        pkg_is_installed(ctx, "fail2ban-server") || pkg_is_installed(ctx, "fail2ban")
+    } else {
+        pkg_is_installed(ctx, "fail2ban")
+    };
+    if already_installed {
         return Ok(());
     }
     pm_refresh_once(ctx)?;
+    if rhel {
+        // Avoid the fail2ban meta package on RHEL-family systems: it pulls
+        // fail2ban-sendmail and exim. Install the server and extension
+        // packages explicitly, falling back to the meta package if needed.
+        let suite: Vec<String> = ["fail2ban-server", "fail2ban-firewalld", "fail2ban-selinux"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        if pm_install(ctx, &suite).is_ok() {
+            return Ok(());
+        }
+        if ctx.env.supports_epel() && is_truthy(&ctx.settings.epel_on_rhel) {
+            ctx.log.info(
+                "fail2ban is not in the base RedHat repositories; installing EPEL and retrying",
+            );
+            if pm_install(ctx, &["epel-release".to_string()]).is_ok()
+                && pm_install(ctx, &suite).is_ok()
+            {
+                return Ok(());
+            }
+        }
+        if pm_install(ctx, &["fail2ban".to_string()]).is_ok() {
+            return Ok(());
+        }
+        return Err(anyhow::anyhow!("fail2ban install failed"));
+    }
     if pm_install(ctx, &["fail2ban".to_string()]).is_ok() {
         return Ok(());
     }

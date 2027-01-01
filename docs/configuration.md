@@ -176,7 +176,7 @@ Views:
   confirmation, `P` prunes DANGLING images only (`image prune -f`, never
   `-a` or volumes) after confirmation and `r` refreshes. `Runtime` shows
   Docker/Podman versions, service state, daemon and registry configuration,
-  Compose binaries and `system df` disk usage, and edits the runtime settings
+  Compose plugin and `system df` disk usage, and edits the runtime settings
   with row navigation and `Enter`/`Space`; `PodmanConfigScope` selects `System`
   or `User` drop-ins with matching ownership, manifest tracking and service
   restarts, and rootless overrides are flagged with warnings/restarts in
@@ -204,9 +204,17 @@ Views:
   `s` searches repositories, `x`
   removes after confirmation (the critical-package guard refuses
   `openssh-server`, `sudo`, `systemd`, `glibc`, `libc6`, `bash`, `apt`, `dnf`,
-  `rpm`, `dpkg`, `kernel` and `linux-image-*`) and `r` refreshes. `Repos` is a
-  read-only list of `sources.list`/`sources.list.d` or `*.repo` entries with
-  enabled/disabled badges, scroll and `r` refresh.
+  `rpm`, `dpkg`, `kernel` and `linux-image-*`) and `r` refreshes.
+  `Repos` is an aligned, sortable, filterable table of `sources.list`/
+  `sources.list.d` or `*.repo` entries with enabled/disabled badges and a
+  pinned detail strip: `↑/↓`/`PgUp`/`PgDn`/`Home`/`End` select, `/` filters,
+  `t` or `Space` toggles a repository enabled/disabled after confirmation,
+  `v`/`Enter` views the raw stanza or source file in a read-only modal, `a`
+  adds a repository (`<filename> | deb …` on APT, `<id> | <baseurl> [| <name>]`
+  or an `https://…/file.repo` URL on DNF), `x` removes it after confirmation
+  (protected system repositories are refused), `o` cycles the sort column, `O`
+  flips the sort direction and `r` refreshes. Every repository mutation is
+  atomic, honors `--dry-run` and is audited.
 - `Kernel`: `Sysctl | Modules | Tuned & Limits` sub-tabs switched with `←/→`
   or `Tab`. `Sysctl` lists curated server keys (18-key metadata) as an aligned
   `KEY | LIVE | PERSISTED | REC | OWNER` table with conflict detection, read
@@ -507,7 +515,6 @@ are never deleted automatically.
 | `TEMPER_SSH_KEY_FILE` | *(empty)* | Path to a file containing OpenSSH public key(s). |
 | `TEMPER_SSH_KEY_URL` | *(empty)* | Explicit HTTPS URL fetched once for public key(s); never stored. |
 | `TEMPER_SSH_IMPORT_ROOT_KEYS` | `0` | Import keys from existing `/root/.ssh/authorized_keys`. |
-| `TEMPER_SSH_KEY_TARGET_USER` | *(target user or `root`)* | User whose `~/.ssh/authorized_keys` receives keys. |
 | `TEMPER_SSH_HARDEN` | `1` | Write and apply the SSH hardening drop-in (`/etc/ssh/sshd_config.d/99-temper-hardening.conf`). |
 | `TEMPER_SSH_PORT` | `22` | SSH listening port (service, socket drop-in, SELinux, firewall, fail2ban). |
 | `TEMPER_PERMIT_ROOT_LOGIN` | `prohibit-password` | `no`, `prohibit-password` or `yes` (subject to anti-lockout). |
@@ -557,22 +564,27 @@ ASCII `user: <name>`) or press `Ctrl+U` to open the Target User switcher.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TEMPER_CONTAINER_RUNTIME` | `none` | `none`, `docker` (Docker CE) or `podman` (Podman + official Docker Compose, never `podman-compose`). |
+| `TEMPER_CONTAINER_RUNTIME` | `none` | `none`, `docker` (Docker CE) or `podman` (Podman + official `docker-compose-plugin` from Docker's official repository, then `podman-docker`; never `podman-compose`). |
 | `TEMPER_DOCKER_REPO` | `official` | Docker source: `official` (download.docker.com) or `distro` (native packages). |
 | `TEMPER_PODMAN_REPO` | `distro` | Podman source: `distro` or `backports` (Debian when a backports repo exists). |
-| `TEMPER_COMPOSE_SOURCE` | `github` | Compose binary for Podman: `github` (official binary, SHA-256 verified) or `distro`. |
 | `TEMPER_DOCKER_GROUP` | `1` | Add the target user to the `docker` group (root-equivalent). |
 | `TEMPER_DOCKER_LOG_MAX_SIZE` | `10m` | `daemon.json` `log-opts.max-size`. |
 | `TEMPER_DOCKER_LOG_MAX_FILE` | `3` | `daemon.json` `log-opts.max-file`. |
 | `TEMPER_DOCKER_LIVE_RESTORE` | `true` | `daemon.json` `live-restore`. |
 | `TEMPER_DOCKER_USERLAND_PROXY` | `false` | `daemon.json` `userland-proxy`. |
-| `TEMPER_COMPOSE_VERSION` | `latest` | `latest` or pinned `vX.Y.Z` for official Docker Compose. |
 | `TEMPER_PODMAN_LINGER` | `1` | Enable `loginctl enable-linger` and user-level `podman.socket` for the target user. |
 | `TEMPER_PODMAN_DOCKER_SOCKET` | `1` | Install `podman-docker` and persist `/run/docker.sock`, plus per-user `DOCKER_HOST` profile script. |
 | `TEMPER_PODMAN_UNPRIVILEGED_PORTS` | `1` | Allow rootless containers to bind ports >= 80 (`net.ipv4.ip_unprivileged_port_start=80`). |
 | `TEMPER_PODMAN_PASTA` | `auto` | `auto`/`yes`/`no`: set `[network] rootless_port_forwarder = "pasta"` when pasta is installed. |
 | `TEMPER_REGISTRY_MIRROR` | *(empty)* | Optional Docker Hub mirror host or URL. Podman gets the bare host, Docker gets an `https://` URL. |
 | `TEMPER_REGISTRY_MIRROR_INSECURE` | `0` | Allow an HTTP/insecure registry mirror in Podman. |
+
+Podman installs `podman`, then the official `docker-compose-plugin` from
+Docker's official repository (never a downloaded Compose binary or
+`podman-compose`), then `podman-docker`, and symlinks
+`/usr/local/bin/docker-compose` to the installed plugin. SSH keys and every
+other user-scoped setting use the single global target user
+(`TEMPER_TARGET_USER`); there is no per-module key target override.
 
 Rootless Podman users are discovered across the target user, the login
 hint/`SUDO_USER` and passwd accounts. `Stacks`, `Containers` and `Images`

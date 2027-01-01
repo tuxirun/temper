@@ -280,7 +280,6 @@ pub fn module_has_state(module: &str) -> bool {
             "/etc/tmpfiles.d/temper-podman-docker.conf",
             "/etc/profile.d/99-temper-podman-docker.sh",
             "/usr/local/bin/docker-compose",
-            "/usr/libexec/docker/cli-plugins/docker-compose",
         ],
         "system" => &[],
         _ => &[],

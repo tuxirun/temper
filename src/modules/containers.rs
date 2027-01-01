@@ -10,7 +10,6 @@ use crate::sys::pkg::{
 use crate::sys::Ctx;
 use anyhow::{anyhow, Result};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -18,14 +17,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const DOCKER_COMPOSE_BIN: &str = "/usr/local/bin/docker-compose";
-
-fn toml_effective(raw: &str) -> String {
-    if raw.trim().is_empty() {
-        "latest".into()
-    } else {
-        raw.trim().to_string()
-    }
-}
+pub const DOCKER_COMPOSE_PLUGIN_PATHS: &[&str] = &[
+    "/usr/libexec/docker/cli-plugins/docker-compose",
+    "/usr/lib/docker/cli-plugins/docker-compose",
+];
 
 /// Podman's TOML wants a bare `host[:port]`, never a URL or a trailing slash.
 pub fn bare_registry_host(raw: &str) -> String {
@@ -109,26 +104,14 @@ fn docker_repo_distro_id(ctx: &Ctx) -> &'static str {
     }
 }
 
-fn docker_install_official(ctx: &mut Ctx) -> Result<()> {
-    if have("docker")
-        && pkg_is_installed(ctx, "docker-ce")
-        && Command::new("docker")
-            .args(["compose", "version"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    {
-        ctx.log
-            .ok("Docker CE and the Compose plugin are already installed");
-        return Ok(());
-    }
+fn docker_ensure_official_repo(ctx: &mut Ctx) -> Result<()> {
     let repo_id = docker_repo_distro_id(ctx).to_string();
-    let os_family = ctx.env.os_family.clone();
-    pm_refresh_once(ctx)?;
-
-    if os_family == "debian" {
+    if ctx.env.os_family == "debian" {
+        let keyring = "/etc/apt/keyrings/docker.asc";
+        let list = "/etc/apt/sources.list.d/docker.list";
+        if Path::new(keyring).exists() && Path::new(list).exists() {
+            return Ok(());
+        }
         let mut codename = ctx.env.os_version_codename.clone();
         if codename.is_empty() && have("lsb_release") {
             codename = Command::new("lsb_release")
@@ -154,10 +137,9 @@ fn docker_install_official(ctx: &mut Ctx) -> Result<()> {
                 }
             }
         }
-        let keyring = "/etc/apt/keyrings/docker.asc";
         if ctx.dry_run {
             ctx.log.info(&format!(
-                "[dry-run] would download Docker GPG key to {}, add {}/{} APT repo and install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
+                "[dry-run] would download Docker GPG key to {}, add {}/{} APT repo",
                 keyring, repo_id, codename
             ));
             return Ok(());
@@ -187,84 +169,103 @@ fn docker_install_official(ctx: &mut Ctx) -> Result<()> {
             "deb [arch={} signed-by={}] https://download.docker.com/linux/{} {} stable\n",
             dpkg_arch, keyring, repo_id, codename
         );
-        ctx.write_config_file("/etc/apt/sources.list.d/docker.list", 0o644, &sources);
+        ctx.write_config_file(list, 0o644, &sources);
         pm_refresh_force(ctx)?;
-        let pkgs: Vec<String> = [
-            "docker-ce",
-            "docker-ce-cli",
-            "containerd.io",
-            "docker-buildx-plugin",
-            "docker-compose-plugin",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        pm_install(ctx, &pkgs)?;
+        return Ok(());
+    }
+    let repo_path = "/etc/yum.repos.d/docker-ce.repo";
+    if Path::new(repo_path).exists() {
+        return Ok(());
+    }
+    if ctx.dry_run {
+        ctx.log.info(&format!(
+            "[dry-run] would configure the official Docker CE repository ({})",
+            repo_id
+        ));
+        return Ok(());
+    }
+    let _ = pkg_install_optional(ctx, &["dnf-plugins-core".into()]);
+    let repo_tmp = ctx
+        .tmpdir
+        .join(format!("dockerrepo.{}", std::process::id()));
+    if http::download_to(
+        &format!(
+            "https://download.docker.com/linux/{}/docker-ce.repo",
+            repo_id
+        ),
+        &repo_tmp,
+        None,
+    )
+    .is_err()
+    {
+        let _ = fs::remove_file(&repo_tmp);
+        return Err(anyhow!("docker repo download failed"));
+    }
+    let text = fs::read_to_string(&repo_tmp).unwrap_or_default();
+    if text.lines().any(|l| l.trim() == "[docker-ce-stable]") {
+        ctx.write_config_file(repo_path, 0o644, &text);
     } else {
-        if ctx.dry_run {
-            ctx.log.info(&format!(
-                "[dry-run] would configure the official Docker CE repository ({}) and install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
-                repo_id
-            ));
-            return Ok(());
-        }
-        let _ = pkg_install_optional(ctx, &["dnf-plugins-core".into()]);
-        let repo_tmp = ctx
-            .tmpdir
-            .join(format!("dockerrepo.{}", std::process::id()));
-        if http::download_to(
-            &format!(
-                "https://download.docker.com/linux/{}/docker-ce.repo",
-                repo_id
-            ),
-            &repo_tmp,
-            None,
-        )
-        .is_err()
+        ctx.log.warn(
+            "Downloaded Docker repository file did not look like a repo file; installing via dnf config-manager",
+        );
+        if ctx
+            .run_cmd(
+                "Add Docker CE repository",
+                &[
+                    "dnf",
+                    "config-manager",
+                    "--add-repo",
+                    &format!(
+                        "https://download.docker.com/linux/{}/docker-ce.repo",
+                        repo_id
+                    ),
+                ],
+            )
+            .is_err()
         {
             let _ = fs::remove_file(&repo_tmp);
-            return Err(anyhow!("docker repo download failed"));
+            return Err(anyhow!("docker repo config failed"));
         }
-        let text = fs::read_to_string(&repo_tmp).unwrap_or_default();
-        if text.lines().any(|l| l.trim() == "[docker-ce-stable]") {
-            ctx.write_config_file("/etc/yum.repos.d/docker-ce.repo", 0o644, &text);
-        } else {
-            ctx.log.warn(
-                "Downloaded Docker repository file did not look like a repo file; installing via dnf config-manager",
-            );
-            if ctx
-                .run_cmd(
-                    "Add Docker CE repository",
-                    &[
-                        "dnf",
-                        "config-manager",
-                        "--add-repo",
-                        &format!(
-                            "https://download.docker.com/linux/{}/docker-ce.repo",
-                            repo_id
-                        ),
-                    ],
-                )
-                .is_err()
-            {
-                let _ = fs::remove_file(&repo_tmp);
-                return Err(anyhow!("docker repo config failed"));
-            }
-        }
-        let _ = fs::remove_file(&repo_tmp);
-        pm_refresh_force(ctx)?;
-        let pkgs: Vec<String> = [
-            "docker-ce",
-            "docker-ce-cli",
-            "containerd.io",
-            "docker-buildx-plugin",
-            "docker-compose-plugin",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        pm_install(ctx, &pkgs)?;
     }
+    let _ = fs::remove_file(&repo_tmp);
+    pm_refresh_force(ctx)?;
+    Ok(())
+}
+
+fn docker_install_official(ctx: &mut Ctx) -> Result<()> {
+    if have("docker")
+        && pkg_is_installed(ctx, "docker-ce")
+        && Command::new("docker")
+            .args(["compose", "version"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    {
+        ctx.log
+            .ok("Docker CE and the Compose plugin are already installed");
+        return Ok(());
+    }
+    pm_refresh_once(ctx)?;
+    docker_ensure_official_repo(ctx)?;
+    if ctx.dry_run {
+        ctx.log.info(
+            "[dry-run] would install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
+        );
+        return Ok(());
+    }
+    let pkgs: Vec<String> = [
+        "docker-ce",
+        "docker-ce-cli",
+        "containerd.io",
+        "docker-buildx-plugin",
+        "docker-compose-plugin",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    pm_install(ctx, &pkgs)?;
     if !have("docker") {
         ctx.log
             .error("Docker CE installation did not produce a docker binary");
@@ -763,29 +764,6 @@ fn podman_install_packages(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-fn compose_resolve_tag(ctx: &Ctx) -> Result<String> {
-    let want = toml_effective(&ctx.settings.compose_version);
-    let mut tag = if want == "latest" {
-        http::resolve_latest_tag("docker/compose", None)?
-    } else {
-        want
-    };
-    if !tag.starts_with('v') {
-        tag = format!("v{}", tag);
-    }
-    let bytes = tag.as_bytes();
-    let ok = bytes.len() >= 2
-        && bytes[0] == b'v'
-        && bytes[1].is_ascii_digit()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !ok {
-        return Err(anyhow!("invalid compose tag"));
-    }
-    Ok(tag)
-}
-
 pub fn compose_binary_is_official(bin: &str) -> bool {
     if bin.is_empty() || !Path::new(bin).exists() {
         return false;
@@ -821,234 +799,89 @@ pub fn compose_binary_is_official(bin: &str) -> bool {
     false
 }
 
-fn compose_detect_effective() -> Option<String> {
-    for bin in ["/usr/local/bin/docker-compose", "/usr/bin/docker-compose"] {
-        if let Ok(m) = fs::metadata(bin) {
-            if m.permissions().mode() & 0o111 != 0 {
-                return Some(bin.to_string());
-            }
-        }
-    }
-    if have("docker-compose") {
-        if let Ok(o) = Command::new("sh")
-            .args(["-c", "command -v docker-compose"])
-            .output()
-        {
-            let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Some(p);
-            }
+pub fn detect_official_compose_plugin() -> Option<String> {
+    for path in DOCKER_COMPOSE_PLUGIN_PATHS {
+        if compose_binary_is_official(path) {
+            return Some((*path).to_string());
         }
     }
     None
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    let d = h.finalize();
-    d.iter().map(|b| format!("{:02x}", b)).collect()
-}
-
-fn compose_install_binary(ctx: &mut Ctx) -> Result<()> {
+fn ensure_compose_symlink(ctx: &mut Ctx, plugin: &str) {
+    if plugin.is_empty() {
+        return;
+    }
+    let link = Path::new(DOCKER_COMPOSE_BIN);
+    if fs::symlink_metadata(link).is_ok() {
+        return;
+    }
     if ctx.dry_run {
         ctx.log.info(&format!(
-            "[dry-run] would use a native official Docker Compose when available, otherwise download and verify the official release binary from github.com/docker/compose/releases and install it to {} and /usr/libexec/docker/cli-plugins/docker-compose",
-            DOCKER_COMPOSE_BIN
+            "[dry-run] would link {} -> {}",
+            DOCKER_COMPOSE_BIN, plugin
         ));
-        ctx.compose_bin_effective = DOCKER_COMPOSE_BIN.into();
-        return Ok(());
+        return;
     }
+    if let Some(parent) = link.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match std::os::unix::fs::symlink(plugin, link) {
+        Ok(()) => {
+            ctx.record_created_path(DOCKER_COMPOSE_BIN);
+            ctx.log
+                .info(&format!("Linked {} -> {}", DOCKER_COMPOSE_BIN, plugin));
+        }
+        Err(e) => ctx
+            .log
+            .warn(&format!("Could not create {}: {}", DOCKER_COMPOSE_BIN, e)),
+    }
+}
 
-    match ctx.settings.compose_source.to_ascii_lowercase().as_str() {
-        "github" => {
-            if have("docker-compose") {
-                let native = Command::new("docker-compose")
-                    .arg("version")
-                    .output()
-                    .map(|o| {
-                        String::from_utf8_lossy(&o.stdout)
-                            .lines()
-                            .next()
-                            .unwrap_or("")
-                            .to_string()
-                    })
-                    .unwrap_or_default();
-                ctx.log.info(&format!(
-                    "TEMPER_COMPOSE_SOURCE=github: installing the latest official Docker Compose binary (native: {})",
-                    native
-                ));
-            }
-        }
-        "distro" => {
-            if ctx.env.os_id == "fedora" && !have("docker-compose") {
-                let _ = pkg_install_optional(ctx, &["docker-compose".into()]);
-            }
-            if ctx.env.os_family == "debian" && !have("docker-compose") {
-                let _ = pkg_install_optional(ctx, &["docker-compose-v2".into()]);
-            }
-            if let Some(bin) = compose_detect_effective() {
-                if compose_binary_is_official(&bin) {
-                    let ver = Command::new(&bin)
-                        .arg("version")
-                        .output()
-                        .map(|o| {
-                            String::from_utf8_lossy(&o.stdout)
-                                .lines()
-                                .next()
-                                .unwrap_or("")
-                                .to_string()
-                        })
-                        .unwrap_or_default();
-                    ctx.log.ok(&format!(
-                        "Using distro official Docker Compose ({}): {}",
-                        bin, ver
-                    ));
-                    compose_ensure_cli_plugin(&bin);
-                    ctx.compose_bin_effective = bin;
-                    return Ok(());
-                }
-            }
-            ctx.log.warn(
-                "No official Docker Compose found in the distro repositories; using the verified GitHub release instead",
-            );
-        }
-        _ => {
-            let raw = ctx.settings.compose_source.clone();
-            ctx.log.error(&format!(
-                "Invalid TEMPER_COMPOSE_SOURCE '{}' (github | distro)",
-                raw
-            ));
-            return Err(anyhow!("invalid compose source"));
-        }
-    }
-    let arch_name = match ctx.env.arch.as_str() {
-        "amd64" => "x86_64",
-        "arm64" => "aarch64",
-        other => {
-            ctx.log.error(&format!(
-                "Unsupported architecture for Docker Compose binary: {}",
-                other
-            ));
-            return Err(anyhow!("unsupported arch"));
-        }
-    };
-    let tag = match compose_resolve_tag(ctx) {
-        Ok(t) => t,
-        Err(_) => {
-            ctx.log.error(&format!(
-                "Could not resolve Docker Compose release tag (TEMPER_COMPOSE_VERSION='{}')",
-                ctx.settings.compose_version
-            ));
-            return Err(anyhow!("compose tag resolve failed"));
-        }
-    };
-    let version = tag.trim_start_matches('v');
-    if Path::new(DOCKER_COMPOSE_BIN).exists()
-        && compose_binary_is_official(DOCKER_COMPOSE_BIN)
-        && Command::new(DOCKER_COMPOSE_BIN)
+fn compose_install_from_docker_repo(ctx: &mut Ctx) -> Result<()> {
+    if let Some(plugin) = detect_official_compose_plugin() {
+        let ver = Command::new(&plugin)
             .arg("version")
             .output()
             .map(|o| {
-                format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                )
-                .contains(version)
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
             })
-            .unwrap_or(false)
-    {
+            .unwrap_or_default();
         ctx.log.ok(&format!(
-            "Official Docker Compose {} is already installed at {}",
-            tag, DOCKER_COMPOSE_BIN
+            "Using official Docker Compose plugin ({}): {}",
+            plugin, ver
         ));
-        ctx.compose_bin_effective = DOCKER_COMPOSE_BIN.into();
-        compose_ensure_cli_plugin(DOCKER_COMPOSE_BIN);
+        ensure_compose_symlink(ctx, &plugin);
+        ctx.compose_bin_effective = plugin;
         return Ok(());
     }
-
-    let asset = format!("docker-compose-linux-{}", arch_name);
-    let base = format!(
-        "https://github.com/docker/compose/releases/download/{}/{}",
-        tag, asset
-    );
-    let tmpdir = ctx.tmpdir.join(format!("compose.{}", std::process::id()));
-    let _ = fs::create_dir_all(&tmpdir);
-    let binary = tmpdir.join(&asset);
-    let checksum_file = tmpdir.join(format!("{}.sha256", asset));
-
-    if http::download_to(&base, &binary, None).is_err() {
-        let _ = fs::remove_dir_all(&tmpdir);
-        return Err(anyhow!("compose binary download failed"));
-    }
-    if http::download_to(&format!("{}.sha256", base), &checksum_file, None).is_err() {
-        ctx.log.error(&format!(
-            "Official checksum file is unavailable for {} ({}); refusing unverified install",
-            asset, tag
-        ));
-        let _ = fs::remove_dir_all(&tmpdir);
-        return Err(anyhow!("compose checksum download failed"));
-    }
-    let expected = fs::read_to_string(&checksum_file)
-        .unwrap_or_default()
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+    docker_ensure_official_repo(ctx)?;
+    if ctx.dry_run {
         ctx.log
-            .error(&format!("Could not parse SHA-256 checksum for {}", asset));
-        let _ = fs::remove_dir_all(&tmpdir);
-        return Err(anyhow!("compose checksum invalid"));
+            .info("[dry-run] would install docker-compose-plugin from the Docker repository");
+        ctx.compose_bin_effective = DOCKER_COMPOSE_PLUGIN_PATHS[0].to_string();
+        return Ok(());
     }
-    let bytes = fs::read(&binary).unwrap_or_default();
-    let actual = sha256_hex(&bytes);
-    if !expected.eq_ignore_ascii_case(&actual) {
-        ctx.log.error(&format!(
-            "Checksum mismatch for {} (expected {}, got {})",
-            asset, expected, actual
-        ));
-        let _ = fs::remove_dir_all(&tmpdir);
-        return Err(anyhow!("compose checksum mismatch"));
-    }
-    ctx.log
-        .ok(&format!("Verified Docker Compose {} SHA-256 checksum", tag));
-    if let Some(parent) = Path::new(DOCKER_COMPOSE_BIN).parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::create_dir_all("/usr/libexec/docker/cli-plugins");
-    let compose_existed = Path::new(DOCKER_COMPOSE_BIN).exists();
-    if let Err(e) = fs::write(DOCKER_COMPOSE_BIN, &bytes) {
-        ctx.log
-            .error(&format!("Failed to write {}: {}", DOCKER_COMPOSE_BIN, e));
-        let _ = fs::remove_dir_all(&tmpdir);
-        return Err(anyhow!("compose install write failed"));
-    }
-    if !compose_existed {
-        ctx.record_created_path(DOCKER_COMPOSE_BIN);
-    }
-    let _ = fs::set_permissions(DOCKER_COMPOSE_BIN, fs::Permissions::from_mode(0o755));
-    let _ = crate::sys::files::selinux_relabel(Path::new(DOCKER_COMPOSE_BIN));
-    compose_ensure_cli_plugin(DOCKER_COMPOSE_BIN);
-    let _ = fs::remove_dir_all(&tmpdir);
-    ctx.compose_bin_effective = DOCKER_COMPOSE_BIN.into();
-    let works = Command::new(DOCKER_COMPOSE_BIN)
-        .arg("version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if works {
-        ctx.log.ok(&format!(
-            "Installed official Docker Compose {} to {} and /usr/libexec/docker/cli-plugins/docker-compose",
-            tag, DOCKER_COMPOSE_BIN
-        ));
-    } else {
-        ctx.log
-            .warn("docker-compose binary was installed but 'docker-compose version' failed");
-    }
+    pm_install(ctx, &["docker-compose-plugin".to_string()])?;
+    let plugin = match detect_official_compose_plugin() {
+        Some(p) => p,
+        None => {
+            ctx.log.error(
+                "docker-compose-plugin was installed but no official Docker Compose CLI plugin was found",
+            );
+            return Err(anyhow!("compose plugin missing"));
+        }
+    };
+    ensure_compose_symlink(ctx, &plugin);
+    ctx.compose_bin_effective = plugin.clone();
+    ctx.log.ok(&format!(
+        "Installed official Docker Compose plugin at {}",
+        plugin
+    ));
     Ok(())
 }
 
@@ -1056,7 +889,8 @@ pub fn podman_compose_providers_toml(effective: &str) -> String {
     let mut paths: Vec<String> = Vec::new();
     for candidate in [
         effective,
-        "/usr/local/bin/docker-compose",
+        DOCKER_COMPOSE_PLUGIN_PATHS[0],
+        DOCKER_COMPOSE_BIN,
         "/usr/bin/docker-compose",
     ] {
         if candidate.is_empty() {
@@ -1533,8 +1367,8 @@ fn podman_configure(
     scope: Option<crate::containers::PodmanConfigScope>,
 ) -> Result<()> {
     podman_install_packages(ctx)?;
+    compose_install_from_docker_repo(ctx)?;
     podman_install_docker_compat(ctx)?;
-    compose_install_binary(ctx)?;
     let providers = podman_compose_providers_toml(&ctx.compose_bin_effective);
     let mirror = ctx.settings.registry_mirror.clone();
     let insecure = is_truthy(&ctx.settings.registry_mirror_insecure);
@@ -1621,16 +1455,12 @@ pub fn summary(settings: &Settings, compose_effective: &str) -> String {
             ));
         }
         "podman" => {
-            out.push_str(&format!(
-                "  Podman + official Docker Compose ({}), never podman-compose\n",
-                settings.compose_version
-            ));
-            out.push_str(&format!(
-                "  podman source: {} | compose source: {}\n",
-                settings.podman_repo, settings.compose_source
-            ));
+            out.push_str(
+                "  Podman + official Docker Compose plugin (Docker repo), never podman-compose\n",
+            );
+            out.push_str(&format!("  podman source: {}\n", settings.podman_repo));
             let eff = if compose_effective.is_empty() {
-                DOCKER_COMPOSE_BIN
+                DOCKER_COMPOSE_PLUGIN_PATHS[0]
             } else {
                 compose_effective
             };
@@ -1699,11 +1529,7 @@ fn unit_present_for_uninstall(unit: &str) -> bool {
 }
 
 pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
-    crate::uninstall::apply_manifest_revert_with(
-        ctx,
-        "containers",
-        &["/usr/local/bin/docker-compose"],
-    );
+    crate::uninstall::apply_manifest_revert_with(ctx, "containers", &[]);
     for path in [
         "/etc/containers/nodocker",
         "/etc/containers/containers.conf.d/99-temper-podman.conf",
@@ -1711,12 +1537,17 @@ pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
         "/etc/sysctl.d/99-temper-podman-ports.conf",
         "/etc/tmpfiles.d/temper-podman-docker.conf",
         "/etc/profile.d/99-temper-podman-docker.sh",
-        "/usr/libexec/docker/cli-plugins/docker-compose",
     ] {
         crate::uninstall::purge_unmanifested(ctx, "containers", path);
     }
+    let compose_bin = Path::new(DOCKER_COMPOSE_BIN);
+    let compose_symlink = fs::symlink_metadata(compose_bin)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if compose_symlink {
+        ctx.purge_file(DOCKER_COMPOSE_BIN);
+    }
     if purge_packages {
-        ctx.purge_file("/usr/local/bin/docker-compose");
         if ctx.is_systemd() {
             for unit in [
                 "docker.service",
@@ -1786,11 +1617,11 @@ mod tests {
     fn provider_toml_dedupes_paths() {
         assert_eq!(
             podman_compose_providers_toml("/usr/local/bin/docker-compose"),
-            "[\"/usr/local/bin/docker-compose\", \"/usr/bin/docker-compose\"]"
+            "[\"/usr/local/bin/docker-compose\", \"/usr/libexec/docker/cli-plugins/docker-compose\", \"/usr/bin/docker-compose\"]"
         );
         assert_eq!(
             podman_compose_providers_toml(""),
-            "[\"/usr/local/bin/docker-compose\", \"/usr/bin/docker-compose\"]"
+            "[\"/usr/libexec/docker/cli-plugins/docker-compose\", \"/usr/local/bin/docker-compose\", \"/usr/bin/docker-compose\"]"
         );
     }
     #[test]

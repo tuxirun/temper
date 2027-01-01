@@ -3,7 +3,8 @@
 use crate::config::{is_truthy, Settings};
 use crate::sys::http;
 use crate::sys::pkg::{
-    pkg_install_missing, pkg_install_optional, pkg_is_installed, pm_install, pm_refresh_once,
+    pkg_install_missing, pkg_install_optional, pkg_is_installed, pm_install, pm_refresh_force,
+    pm_refresh_once,
 };
 use crate::sys::{sh_single_quote, Ctx};
 use anyhow::{anyhow, bail, Result};
@@ -54,23 +55,34 @@ fn install_essentials(ctx: &mut Ctx) -> Result<()> {
     if pm_refresh_once(ctx).is_err() {
         return Err(anyhow!("package metadata refresh failed"));
     }
-    let (required, optional) = essential_package_lists(&ctx.settings);
-    if !required.is_empty() && pkg_install_missing(ctx, &required).is_err() {
-        ctx.log
-            .warn("Batch install failed; retrying packages individually");
-        for item in &required {
-            let mapped = crate::sys::pkg::map_package_name(&ctx.env.os_family, item);
-            if pkg_is_installed(ctx, &mapped) {
-                continue;
+    if ctx.env.supports_epel()
+        && is_truthy(&ctx.settings.epel_on_rhel)
+        && !pkg_is_installed(ctx, "epel-release")
+    {
+        match pm_install(ctx, &["epel-release".to_string()]) {
+            Ok(()) => {
+                if let Err(e) = pm_refresh_force(ctx) {
+                    ctx.log.warn(&format!(
+                        "EPEL repository metadata refresh failed: {} (continuing)",
+                        e
+                    ));
+                }
             }
-            if pm_install(ctx, std::slice::from_ref(&mapped)).is_ok() {
-                ctx.log.ok(&format!("Installed package: {}", mapped));
-            } else {
+            Err(e) => {
                 ctx.log.warn(&format!(
-                    "Could not install required package: {} (continuing)",
-                    mapped
+                    "Could not install epel-release: {} (continuing)",
+                    e
                 ));
             }
+        }
+    }
+    let (required, optional) = essential_package_lists(&ctx.settings);
+    if !required.is_empty() {
+        if let Err(e) = pkg_install_missing(ctx, &required) {
+            ctx.log.warn(&format!(
+                "Some essential packages could not be installed: {} (continuing)",
+                e
+            ));
         }
     }
     if !optional.is_empty() {

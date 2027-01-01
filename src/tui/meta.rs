@@ -299,19 +299,6 @@ const PODMAN_REPO_OPTS: &[EnumOption] = &[
         "Use Debian backports when available.",
     ),
 ];
-const COMPOSE_SOURCE_OPTS: &[EnumOption] = &[
-    opt(
-        "github",
-        "github",
-        "Download the verified official Compose binary.",
-    ),
-    opt(
-        "distro",
-        "distro",
-        "Use the distribution's Compose package.",
-    ),
-];
-
 const TIMEZONE_OPTS: &[EnumOption] = &[
     opt("", "[keep current]", "Keep the current value."),
     opt("UTC", "UTC", ""),
@@ -549,7 +536,6 @@ const REGISTRY_MIRROR_OPTS: &[EnumOption] = &[
     opt("focker.ir", "focker.ir", ""),
     opt("mirror.gcr.io", "mirror.gcr.io", ""),
 ];
-const COMPOSE_VERSION_OPTS: &[EnumOption] = &[opt("latest", "latest", "")];
 const TCP_FASTOPEN_OPTS: &[EnumOption] = &[
     opt("3", "3", ""),
     opt("1", "1", ""),
@@ -1701,16 +1687,6 @@ pub const METAS: &[SettingMeta] = &[
         "1/0",
     ),
     m(
-        "ssh_key_target_user",
-        "TEMPER_SSH_KEY_TARGET_USER",
-        "ssh",
-        "ssh_keys",
-        "Target user",
-        "User whose authorized_keys receives the public keys.",
-        TEXT,
-        "Empty uses target user or root",
-    ),
-    m(
         "ssh_harden",
         "TEMPER_SSH_HARDEN",
         "ssh",
@@ -1856,7 +1832,7 @@ pub const METAS: &[SettingMeta] = &[
         "ssh",
         "ssh_rollback",
         "Penalty exempt list",
-        "PerSourcePenaltyExemptList: auto, none, or IP/CIDR list (OpenSSH 9.9+ only).",
+        "PerSourcePenaltyExemptList: auto, none, or IP/CIDR list (OpenSSH 9.8+ only).",
         SettingKind::SelectOrCustom(SSH_PENALTY_EXEMPT_OPTS),
         "auto | none | 203.0.113.5,10.0.0.0/8",
     ),
@@ -2101,26 +2077,6 @@ pub const METAS: &[SettingMeta] = &[
         "Podman package source (backports is Debian-only).",
         SettingKind::Enum(PODMAN_REPO_OPTS),
         "distro | backports",
-    ),
-    m(
-        "compose_source",
-        "TEMPER_COMPOSE_SOURCE",
-        "containers",
-        "containers_podman",
-        "Compose source",
-        "Official Docker Compose binary source.",
-        SettingKind::Enum(COMPOSE_SOURCE_OPTS),
-        "github | distro",
-    ),
-    m(
-        "compose_version",
-        "TEMPER_COMPOSE_VERSION",
-        "containers",
-        "containers_podman",
-        "Compose version",
-        "Latest or pinned vX.Y.Z official Compose version.",
-        SettingKind::SelectOrCustom(COMPOSE_VERSION_OPTS),
-        "latest or vX.Y.Z",
     ),
     m(
         "podman_linger",
@@ -2618,11 +2574,7 @@ pub const PRESETS: &[Preset] = &[
             "security",
             "containers",
         ],
-        overrides: &[
-            ("container_runtime", "podman"),
-            ("podman_repo", "distro"),
-            ("compose_source", "github"),
-        ],
+        overrides: &[("container_runtime", "podman"), ("podman_repo", "distro")],
     },
     Preset {
         id: "all",
@@ -2734,7 +2686,6 @@ mod tests {
             "container_runtime",
             "docker_repo",
             "podman_repo",
-            "compose_source",
         ];
         for key in enum_keys {
             let meta = setting_meta_by_key(key).unwrap();

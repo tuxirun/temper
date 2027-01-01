@@ -255,11 +255,42 @@ pub fn unban_ip(ctx: &mut Ctx, jail: &str, ip: &str) -> Result<()> {
 
 /// Install fail2ban (EPEL first on the RHEL family), seed a baseline drop-in
 /// and enable its service. Honors `--dry-run`.
+///
+/// On the RHEL family we install `fail2ban-server`, `fail2ban-firewalld` and
+/// `fail2ban-selinux` instead of the meta `fail2ban` package, which would drag
+/// in `fail2ban-sendmail` and `exim`. If the explicit set fails, fall back to
+/// the meta package.
 pub fn install_fail2ban(ctx: &mut Ctx) -> Result<String> {
-    if ctx.env.supports_epel() && !crate::sys::pkg::pkg_is_installed(ctx, "epel-release") {
-        let _ = crate::sys::pkg::pm_install(ctx, &["epel-release".to_string()]);
+    let rhel = ctx.env.os_family == "rhel";
+    let already_installed = if rhel {
+        crate::sys::pkg::pkg_is_installed(ctx, "fail2ban-server")
+            || crate::sys::pkg::pkg_is_installed(ctx, "fail2ban")
+    } else {
+        crate::sys::pkg::pkg_is_installed(ctx, "fail2ban")
+    };
+    if !already_installed {
+        if rhel {
+            let suite: Vec<String> = ["fail2ban-server", "fail2ban-firewalld", "fail2ban-selinux"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            if crate::sys::pkg::pm_install(ctx, &suite).is_err() {
+                if ctx.env.supports_epel()
+                    && !crate::sys::pkg::pkg_is_installed(ctx, "epel-release")
+                {
+                    let _ = crate::sys::pkg::pm_install(ctx, &["epel-release".to_string()]);
+                }
+                if crate::sys::pkg::pm_install(ctx, &suite).is_err() {
+                    crate::sys::pkg::pm_install(ctx, &["fail2ban".to_string()])?;
+                }
+            }
+        } else {
+            if ctx.env.supports_epel() && !crate::sys::pkg::pkg_is_installed(ctx, "epel-release") {
+                let _ = crate::sys::pkg::pm_install(ctx, &["epel-release".to_string()]);
+            }
+            crate::sys::pkg::pm_install(ctx, &["fail2ban".to_string()])?;
+        }
     }
-    crate::sys::pkg::pm_install(ctx, &["fail2ban".to_string()])?;
     let dropin = std::path::Path::new("/etc/fail2ban/jail.d/99-temper.local");
     if !dropin.exists() && !ctx.dry_run {
         if let Some(parent) = dropin.parent() {
