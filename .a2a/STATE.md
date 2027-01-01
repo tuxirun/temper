@@ -45,15 +45,20 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 
 ## Current Baseline & Last 3-5 Changes
 
-- `Cargo.toml` version: `0.6.0-pre.26`.
-- Live `HEAD`: `9ad24c3` (`main`); working tree clean.
-- Latest tag: `v0.6.0-pre.26`.
+- `Cargo.toml` version: `0.6.0-pre.27`.
+- Live `HEAD`: `main`; working tree clean.
+- Latest tag: `v0.6.0-pre.27`.
 - Last 5 commits (`git log -n 5 --oneline`, verbatim):
+  - `🔖 chore(release): bump version to 0.6.0-pre.27`
+  - `2ccfff0 ⚡ feat(tui,modules): fast scoped probes, bash-completion, Setup parity, and live-state sync`
+  - `c603d13 🔖 chore(release): bump version to 0.6.0-pre.26`
   - `9ad24c3 ✨ feat(tui,manifest): separate module queue from persisted applied/failed state and add failure retry UX`
   - `a1ed120 📸 docs(screenshots): refresh for v0.6.0-pre.25 [skip ci]`
-  - `d844f52 🔖 chore(release): bump version to 0.6.0-pre.25`
-  - `de267bf 🐛 fix(containers,packages,ssh): Docker repo Compose plugin for Podman, single target user, and Fedora/RHEL fixes`
-  - `fd6371e 🚚 chore: update repository references to tuxirun/temper`
+- New baseline highlights:
+  - Scoped concurrent network/dashboard probes with cached tabs (no full-snapshot refetch on every tab).
+  - `bash-completion` package deployed plus `temper` CLI bash completion script.
+  - Setup parity for DNS, Firewall policy + ping, and SELinux/AppArmor MAC controls.
+  - Setup and live-menu baseline synchronization keeps applied settings and live state in sync.
 
 ## Open Issues
 
