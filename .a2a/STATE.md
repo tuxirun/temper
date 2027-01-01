@@ -33,7 +33,7 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
   Docker's official repository, then `podman-docker`; removed the GitHub
   Compose binary path and `TEMPER_COMPOSE_SOURCE` / `TEMPER_COMPOSE_VERSION`.
 - Packages `Repos` is full CRUD (`t`/`Space` toggle, `v` raw view, `a` add,
-  `x` remove with protected system-repo guard, `/` filter, `o`/`O` sort).
+  `d` remove with protected system-repo guard, `/` filter, `o`/`O` sort).
 
 ## Files in Play
 
@@ -45,20 +45,24 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 
 ## Current Baseline & Last 3-5 Changes
 
-- `Cargo.toml` version: `0.6.0-pre.28`.
+- `Cargo.toml` version: `0.6.0-pre.29`.
 - Live `HEAD`: `main`; working tree clean.
-- Latest tag: `v0.6.0-pre.28`.
+- Latest tag: `v0.6.0-pre.29`.
 - Last 5 commits (`git log -n 5 --oneline`, verbatim):
-  - `🔖 chore(release): bump version to 0.6.0-pre.28`
-  - `049c92e ✨ feat(tui): polish empty states, j/k navigation, help parity, and Setup dimming`
-  - `29d804a ✨ feat(tui,firewall): add live host drift detection and named firewall services UX`
-  - `347d427 🔖 chore(release): bump version to 0.6.0-pre.27`
-  - `346864a ⚡ feat(tui,modules): fast scoped probes, bash-completion, Setup parity, and live-state sync`
+  - `🔖 chore(release): bump version to 0.6.0-pre.29`
+  - `4422be8 ✨ feat(tui): unify conflict-free global keybindings and align Packages modal hitmap`
+  - `972c276 🐛 fix(packages,ssh): fix multi-distro package detection, add Server Tools & gh CLI, and fix SSH guard disarm`
+  - `9b6f37f 🔖 chore(release): bump version to 0.6.0-pre.28`
+  - `2e03816 📸 docs(screenshots): refresh for v0.6.0-pre.28 [skip ci]`
 - New baseline highlights:
-  - Live host drift detection with `[D] Drift` action and named firewall services with `[s] Services` batch picker.
-  - Explicit idle/loading states for network and VPN views.
-  - Consistent `j`/`k` navigation across views plus help/docs parity.
-  - Actionable empty states and Setup `dim_if` gating.
+  - Multi-distro `ca-certificates` and package detection, with `nano`, `lsd`
+    and `bash-completion` as default checklist items.
+  - Optional `Server & Feature Tools` group plus official-repository `gh` CLI.
+  - Packages modal 4-state legend/badges and click hitmap alignment.
+  - Reliable SSH rollback guard confirm/disarm plus `[c] Confirm Guard`.
+  - Global conflict-free keymap: `r` refresh/rescan, `A` apply/review,
+    `j`/`k` navigation, `d` delete/remove, `P` curated packages,
+    `T` auto-updates, and `K` guarded process kill.
 
 ## Open Issues
 
