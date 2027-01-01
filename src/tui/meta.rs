@@ -548,6 +548,55 @@ const TCP_TW_REUSE_OPTS: &[EnumOption] = &[
     opt("0", "0", ""),
 ];
 const RP_FILTER_OPTS: &[EnumOption] = &[opt("2", "2", ""), opt("1", "1", ""), opt("0", "0", "")];
+const DNS_SERVERS_OPTS: &[EnumOption] = &[
+    opt("", "[keep current]", "Keep the current DNS servers."),
+    opt("1.1.1.1, 1.0.0.1", "1.1.1.1, 1.0.0.1", "Cloudflare (IPv4)"),
+    opt(
+        "8.8.8.8, 8.8.4.4",
+        "8.8.8.8, 8.8.4.4",
+        "Google Public DNS (IPv4)",
+    ),
+    opt(
+        "9.9.9.9, 149.112.112.112",
+        "9.9.9.9, 149.112.112.112",
+        "Quad9 (IPv4)",
+    ),
+];
+const DNS_OVER_TLS_OPTS: &[EnumOption] = &[
+    opt("keep", "keep", "Keep the current DNS-over-TLS setting."),
+    opt("yes", "yes", "Require DNS-over-TLS with strict validation."),
+    opt(
+        "opportunistic",
+        "opportunistic",
+        "Use DNS-over-TLS opportunistically.",
+    ),
+    opt("no", "no", "Disable DNS-over-TLS."),
+];
+const FIREWALL_DEFAULT_INCOMING_OPTS: &[EnumOption] = &[
+    opt(
+        "deny",
+        "deny",
+        "Drop incoming packets that are not explicitly allowed.",
+    ),
+    opt(
+        "reject",
+        "reject",
+        "Reject incoming packets that are not explicitly allowed.",
+    ),
+];
+const MAC_MODE_OPTS: &[EnumOption] = &[
+    opt("keep", "keep", "Keep the current SELinux / AppArmor mode."),
+    opt(
+        "enforcing",
+        "enforcing",
+        "Enforce SELinux / AppArmor policy.",
+    ),
+    opt(
+        "permissive",
+        "permissive",
+        "Log MAC violations without enforcing.",
+    ),
+];
 
 const ONLY_PERSISTENT: &[&str] = &["persistent"];
 const ONLY_ON: &[&str] = &["1", "true", "yes", "on"];
@@ -613,6 +662,15 @@ pub const GROUPS: &[GroupMeta] = &[
     ),
     g(
         "system",
+        "system_dns",
+        "DNS",
+        None,
+        None,
+        None,
+        "Global DNS servers and DNS-over-TLS.",
+    ),
+    g(
+        "system",
         "system_virt",
         "Virtualization",
         None,
@@ -637,6 +695,15 @@ pub const GROUPS: &[GroupMeta] = &[
         None,
         None,
         "Global shell aliases and zsh hook.",
+    ),
+    g(
+        "packages",
+        "packages_completion",
+        "Bash completion",
+        Some("bash_completion"),
+        None,
+        None,
+        "Install bash-completion and deploy temper CLI tab-completion.",
     ),
     g(
         "memory",
@@ -790,6 +857,15 @@ pub const GROUPS: &[GroupMeta] = &[
         None,
         None,
         "Extra repositories.",
+    ),
+    g(
+        "security",
+        "security_mac",
+        "SELinux / AppArmor",
+        None,
+        None,
+        None,
+        "Apply SELinux or AppArmor enforcement mode.",
     ),
     g(
         "containers",
@@ -1161,6 +1237,26 @@ pub const METAS: &[SettingMeta] = &[
         SettingKind::Enum(QEMU_AGENT_OPTS),
         "auto | yes | no",
     ),
+    m(
+        "dns_servers",
+        "TEMPER_DNS_SERVERS",
+        "system",
+        "system_dns",
+        "DNS servers",
+        "Comma-separated DNS servers; empty keeps the current servers.",
+        SettingKind::SelectOrCustom(DNS_SERVERS_OPTS),
+        "Example: 1.1.1.1, 1.0.0.1",
+    ),
+    m(
+        "dns_over_tls",
+        "TEMPER_DNS_OVER_TLS",
+        "system",
+        "system_dns",
+        "DNS over TLS",
+        "DNS-over-TLS mode applied via systemd-resolved.",
+        SettingKind::Enum(DNS_OVER_TLS_OPTS),
+        "keep | yes | opportunistic | no",
+    ),
     // packages
     m(
         "packages",
@@ -1211,6 +1307,16 @@ pub const METAS: &[SettingMeta] = &[
         "Path for the global shell aliases file.",
         TEXT,
         "Default: /etc/profile.d/aliases.sh",
+    ),
+    m(
+        "bash_completion",
+        "TEMPER_BASH_COMPLETION",
+        "packages",
+        "packages_completion",
+        "Bash completion",
+        "Install bash-completion and deploy tab-completion for the temper CLI.",
+        BOOL,
+        "1/0",
     ),
     // memory
     m(
@@ -1878,6 +1984,26 @@ pub const METAS: &[SettingMeta] = &[
         "1/0",
     ),
     m(
+        "firewall_default_incoming",
+        "TEMPER_FIREWALL_DEFAULT_INCOMING",
+        "security",
+        "security_firewall",
+        "Default incoming policy",
+        "Default policy for incoming firewall traffic.",
+        SettingKind::Enum(FIREWALL_DEFAULT_INCOMING_OPTS),
+        "deny | reject",
+    ),
+    m(
+        "firewall_disable_ping",
+        "TEMPER_FIREWALL_DISABLE_PING",
+        "security",
+        "security_firewall",
+        "Disable ICMP ping",
+        "Drop IPv4/IPv6 ICMP echo replies and add a firewalld ICMP block.",
+        BOOL,
+        "1/0",
+    ),
+    m(
         "fail2ban",
         "TEMPER_FAIL2BAN",
         "security",
@@ -1996,6 +2122,16 @@ pub const METAS: &[SettingMeta] = &[
         "Install EPEL when fallback RedHat packages need it.",
         BOOL,
         "1/0",
+    ),
+    m(
+        "mac_mode",
+        "TEMPER_MAC_MODE",
+        "security",
+        "security_mac",
+        "MAC mode",
+        "SELinux / AppArmor enforcement mode applied during the security module.",
+        SettingKind::Enum(MAC_MODE_OPTS),
+        "keep | enforcing | permissive",
     ),
     // containers
     m(
@@ -2686,6 +2822,9 @@ mod tests {
             "container_runtime",
             "docker_repo",
             "podman_repo",
+            "dns_over_tls",
+            "firewall_default_incoming",
+            "mac_mode",
         ];
         for key in enum_keys {
             let meta = setting_meta_by_key(key).unwrap();
@@ -2696,6 +2835,67 @@ mod tests {
                 other => panic!("{} is not Enum: {:?}", key, other),
             }
         }
+    }
+
+    #[test]
+    fn dns_and_security_live_menu_groups_expose_new_controls() {
+        let dns_servers = setting_meta_by_key("dns_servers").unwrap();
+        match dns_servers.kind {
+            SettingKind::SelectOrCustom(options) => {
+                assert_eq!(options[0].value, "");
+                assert!(options.iter().any(|o| o.value == "1.1.1.1, 1.0.0.1"));
+                assert!(options.iter().any(|o| o.value == "8.8.8.8, 8.8.4.4"));
+                assert!(options
+                    .iter()
+                    .any(|o| o.value == "9.9.9.9, 149.112.112.112"));
+            }
+            other => panic!("dns_servers is not SelectOrCustom: {:?}", other),
+        }
+        assert_eq!(dns_servers.group, "system_dns");
+        assert_eq!(
+            setting_meta_by_key("dns_over_tls").unwrap().group,
+            "system_dns"
+        );
+        assert_eq!(
+            setting_meta_by_key("firewall_default_incoming")
+                .unwrap()
+                .group,
+            "security_firewall"
+        );
+        assert_eq!(
+            setting_meta_by_key("firewall_disable_ping").unwrap().group,
+            "security_firewall"
+        );
+        assert_eq!(
+            setting_meta_by_key("mac_mode").unwrap().group,
+            "security_mac"
+        );
+        assert_eq!(
+            setting_meta_by_key("bash_completion").unwrap().group,
+            "packages_completion"
+        );
+
+        let closed = BTreeSet::new();
+        let rows = build_tree(
+            &Settings::default(),
+            &Settings::default(),
+            "system",
+            &closed,
+            "",
+        );
+        assert!(rows
+            .iter()
+            .any(|r| matches!(r, TreeRow::Group { group, .. } if group.id == "system_dns")));
+        let mac_rows = build_tree(
+            &Settings::default(),
+            &Settings::default(),
+            "security",
+            &closed,
+            "",
+        );
+        assert!(mac_rows
+            .iter()
+            .any(|r| matches!(r, TreeRow::Group { group, .. } if group.id == "security_mac")));
     }
 
     #[test]

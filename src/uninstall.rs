@@ -263,6 +263,8 @@ pub fn module_has_state(module: &str) -> bool {
             "/etc/profile.d/aliases.sh",
             "/etc/lsd/config.yaml",
             "/etc/xdg/lsd/config.yaml",
+            "/etc/profile.d/99-temper-completion.sh",
+            "/usr/share/bash-completion/completions/temper",
         ],
         "ssh" => &[
             "/etc/ssh/sshd_config.d/99-temper-hardening.conf",

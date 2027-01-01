@@ -60,10 +60,35 @@ fn firewall_install_tool(ctx: &mut Ctx, pkg: &str) -> Result<()> {
     Ok(())
 }
 
-fn firewall_configure_ufw(ctx: &mut Ctx, ports: &[String]) -> Result<()> {
+/// Normalize `TEMPER_FIREWALL_DEFAULT_INCOMING`: empty maps to `deny`.
+pub fn normalize_firewall_default_incoming(value: &str) -> Result<String> {
+    let v = value.trim().to_ascii_lowercase();
+    let v = if v.is_empty() { "deny".to_string() } else { v };
+    if matches!(v.as_str(), "deny" | "reject") {
+        Ok(v)
+    } else {
+        Err(anyhow::anyhow!(
+            "TEMPER_FIREWALL_DEFAULT_INCOMING must be deny or reject"
+        ))
+    }
+}
+
+/// Normalize `TEMPER_MAC_MODE`: empty maps to `keep`.
+pub fn normalize_mac_mode(value: &str) -> Result<String> {
+    let v = value.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "" | "keep" => Ok("keep".to_string()),
+        "enforcing" | "permissive" => Ok(v),
+        _ => Err(anyhow::anyhow!(
+            "TEMPER_MAC_MODE must be keep, enforcing or permissive"
+        )),
+    }
+}
+
+fn firewall_configure_ufw(ctx: &mut Ctx, ports: &[String], incoming: &str) -> Result<()> {
     ctx.run_cmd(
-        "Set UFW default policy: deny incoming",
-        &["ufw", "default", "deny", "incoming"],
+        &format!("Set UFW default policy: {} incoming", incoming),
+        &["ufw", "default", incoming, "incoming"],
     )?;
     ctx.run_cmd(
         "Set UFW default policy: allow outgoing",
@@ -186,6 +211,15 @@ fn firewall_configure_firewalld(ctx: &mut Ctx, ports: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn firewall_apply_ping(ctx: &mut Ctx) -> Result<()> {
+    if is_truthy(&ctx.settings.firewall_disable_ping) {
+        crate::firewall::set_ping_disabled(ctx, true)?;
+    } else if crate::firewall::ping_disabled() {
+        crate::firewall::set_ping_disabled(ctx, false)?;
+    }
+    Ok(())
+}
+
 fn firewall_configure(ctx: &mut Ctx) -> Result<()> {
     if !is_truthy(&ctx.settings.firewall) {
         ctx.log
@@ -193,6 +227,14 @@ fn firewall_configure(ctx: &mut Ctx) -> Result<()> {
         return Ok(());
     }
     let ports = match firewall_parse_ports(&ctx.settings.firewall_ports) {
+        Ok(p) => p,
+        Err(e) => {
+            ctx.log.error(&e.to_string());
+            return Err(e);
+        }
+    };
+    let policy = match normalize_firewall_default_incoming(&ctx.settings.firewall_default_incoming)
+    {
         Ok(p) => p,
         Err(e) => {
             ctx.log.error(&e.to_string());
@@ -208,8 +250,9 @@ fn firewall_configure(ctx: &mut Ctx) -> Result<()> {
     let tool = if use_ufw { "ufw" } else { "firewalld" };
     if ctx.dry_run {
         ctx.log.info(&format!(
-            "[dry-run] would install/configure {}: default deny incoming, allow outgoing, allow SSH {}/tcp + extra ports ({}), then enable",
+            "[dry-run] would install/configure {}: default {} incoming, allow outgoing, allow SSH {}/tcp + extra ports ({}), then enable",
             tool,
+            policy,
             ctx.ssh_port_effective,
             if ports.is_empty() {
                 "none".to_string()
@@ -217,6 +260,7 @@ fn firewall_configure(ctx: &mut Ctx) -> Result<()> {
                 ports.join(" ")
             }
         ));
+        firewall_apply_ping(ctx)?;
         return Ok(());
     }
     let was_active = if use_ufw {
@@ -242,10 +286,12 @@ fn firewall_configure(ctx: &mut Ctx) -> Result<()> {
     };
     firewall_install_tool(ctx, tool)?;
     if use_ufw {
-        firewall_configure_ufw(ctx, &ports)?;
+        firewall_configure_ufw(ctx, &ports, &policy)?;
     } else {
         firewall_configure_firewalld(ctx, &ports)?;
     }
+    crate::firewall::set_default_incoming(ctx, &policy)?;
+    firewall_apply_ping(ctx)?;
     ctx.record_meta("firewall_backend", tool);
     if !was_active {
         ctx.record_meta("firewall_enabled_by_temper", "1");
@@ -377,6 +423,64 @@ fn firewall_configure_docker_protection_with(ctx: &mut Ctx, docker_is_shim: bool
         ctx.log.info(
             "Docker CE is not installed yet; temper-docker-firewall.service will be enabled after Docker installation",
         );
+    }
+    Ok(())
+}
+
+fn mac_configure(ctx: &mut Ctx) -> Result<()> {
+    let mode = match normalize_mac_mode(&ctx.settings.mac_mode) {
+        Ok(m) => m,
+        Err(e) => {
+            ctx.log.error(&e.to_string());
+            return Err(e);
+        }
+    };
+    if mode == "keep" {
+        ctx.log.info("MAC mode unchanged (TEMPER_MAC_MODE=keep)");
+        return Ok(());
+    }
+    match crate::mac::detect_mac_kind() {
+        crate::mac::MacKind::SeLinux => {
+            crate::mac::set_selinux_boot_mode(ctx, &mode)?;
+            let status = crate::mac::collect_selinux_status();
+            if status.live_mode == "Disabled" {
+                ctx.log.info(
+                    "SELinux is disabled at runtime; boot mode written and a reboot is required",
+                );
+            } else {
+                crate::mac::set_selinux_runtime(ctx, mode == "enforcing")?;
+            }
+            ctx.log.ok(&format!(
+                "SELinux mode configured: boot={}, runtime={}",
+                mode,
+                if status.live_mode == "Disabled" {
+                    "unchanged (disabled)".to_string()
+                } else if mode == "enforcing" {
+                    "Enforcing".to_string()
+                } else {
+                    "Permissive".to_string()
+                }
+            ));
+        }
+        crate::mac::MacKind::AppArmor => {
+            if mode == "enforcing" {
+                if ctx.is_systemd() && systemd_unit_listed("apparmor.service") {
+                    ctx.service_enable_now("apparmor.service")?;
+                    ctx.log.ok("AppArmor service enabled and started");
+                } else {
+                    ctx.log
+                        .info("AppArmor is not active on this host; no apparmor.service to enable");
+                }
+            } else {
+                ctx.log.info(
+                    "AppArmor uses per-profile modes; manage complain mode in SECURITY > AppArmor",
+                );
+            }
+        }
+        crate::mac::MacKind::None => {
+            ctx.log
+                .info("No SELinux or AppArmor LSM detected; skipping MAC mode configuration");
+        }
     }
     Ok(())
 }
@@ -906,6 +1010,15 @@ pub fn summary(settings: &Settings, ssh_port_effective: &str, os_family: &str) -
         summary_state(&settings.firewall_docker_protect)
     ));
     out.push_str(&format!(
+        "  Firewall default incoming: {} | disable ping: {}\n",
+        if settings.firewall_default_incoming.trim().is_empty() {
+            "deny"
+        } else {
+            &settings.firewall_default_incoming
+        },
+        summary_state(&settings.firewall_disable_ping)
+    ));
+    out.push_str(&format!(
         "  fail2ban: {} | backend={} banaction={} port={} bantime={} findtime={} maxretry={}\n",
         summary_state(&settings.fail2ban),
         settings.fail2ban_backend,
@@ -929,6 +1042,14 @@ pub fn summary(settings: &Settings, ssh_port_effective: &str, os_family: &str) -
         summary_state(&settings.unattended_upgrades),
         summary_state(&settings.unattended_auto_reboot),
         settings.unattended_reboot_time
+    ));
+    out.push_str(&format!(
+        "  MAC (SELinux/AppArmor) mode: {}\n",
+        if settings.mac_mode.trim().is_empty() {
+            "keep"
+        } else {
+            &settings.mac_mode
+        }
     ));
     out
 }
@@ -987,6 +1108,10 @@ pub fn run(ctx: &mut Ctx) -> Result<()> {
         rc = true;
     }
     if let Err(e) = unattended_upgrades_configure(ctx) {
+        ctx.log.error(&e.to_string());
+        rc = true;
+    }
+    if let Err(e) = mac_configure(ctx) {
         ctx.log.error(&e.to_string());
         rc = true;
     }
@@ -1073,6 +1198,61 @@ pub fn uninstall(ctx: &mut Ctx, _purge_packages: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firewall_policy_and_mac_mode_validation() {
+        assert_eq!(normalize_firewall_default_incoming("deny").unwrap(), "deny");
+        assert_eq!(
+            normalize_firewall_default_incoming(" REJECT ").unwrap(),
+            "reject"
+        );
+        assert_eq!(normalize_firewall_default_incoming("").unwrap(), "deny");
+        assert!(normalize_firewall_default_incoming("allow").is_err());
+        assert!(normalize_firewall_default_incoming("drop").is_err());
+
+        assert_eq!(normalize_mac_mode("").unwrap(), "keep");
+        assert_eq!(normalize_mac_mode("keep").unwrap(), "keep");
+        assert_eq!(normalize_mac_mode("enforcing").unwrap(), "enforcing");
+        assert_eq!(normalize_mac_mode("PERMISSIVE").unwrap(), "permissive");
+        assert!(normalize_mac_mode("disabled").is_err());
+    }
+
+    #[test]
+    fn mac_configure_skips_on_keep_and_rejects_invalid_modes() {
+        let mut ctx = Ctx::new(crate::config::Settings::default(), false, true, false);
+        mac_configure(&mut ctx).expect("keep mode is a no-op");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run context has a log file"))
+                .unwrap_or_default();
+        assert!(log.contains("MAC mode unchanged"), "{log}");
+
+        let mut ctx = Ctx::new(
+            crate::config::Settings {
+                mac_mode: "weird".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        assert!(mac_configure(&mut ctx).is_err());
+    }
+
+    #[test]
+    fn firewall_dry_run_mentions_policy_and_icmp_settings() {
+        let settings = Settings {
+            firewall_default_incoming: "reject".into(),
+            firewall_disable_ping: "1".into(),
+            ..Default::default()
+        };
+        let mut ctx = Ctx::new(settings, false, true, false);
+        firewall_configure(&mut ctx).expect("dry-run firewall with reject policy");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run context has a log file"))
+                .unwrap_or_default();
+        assert!(log.contains("default reject incoming"), "{log}");
+        assert!(log.contains("/etc/sysctl.d/99-temper-icmp.conf"), "{log}");
+    }
 
     #[test]
     fn firewall_port_parsing() {

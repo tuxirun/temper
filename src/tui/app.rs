@@ -1394,6 +1394,8 @@ struct ZramFields {
 struct GuidedOutcome {
     message: String,
     zram: Option<ZramFields>,
+    auto_updates: bool,
+    container_apply: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1558,7 +1560,15 @@ pub struct NetworkState {
     /// 0 Interfaces, 1 Ports, 2 Connections, 3 Firewall, 4 SSH
     pub subview: usize,
     pub snapshot: Option<crate::netinfo::NetworkSnapshot>,
-    pub rx: Option<Receiver<crate::netinfo::NetworkSnapshot>>,
+    pub rx: Option<Receiver<(crate::netinfo::NetScope, crate::netinfo::NetworkSnapshot)>>,
+    /// Which scoped collectors have already populated `snapshot`, so switching
+    /// sidebar tabs does not re-run slow probes for cached data.
+    pub loaded_interfaces: bool,
+    pub loaded_ports: bool,
+    pub loaded_firewall: bool,
+    pub loaded_ssh: bool,
+    /// Scope requested while another network refresh was in flight.
+    pub pending_scope: Option<crate::netinfo::NetScope>,
     pub selected: usize,
     pub scroll: usize,
     /// Selection the scroll offset was last synced to; wheel scrolling leaves
@@ -1585,6 +1595,16 @@ pub struct NetworkState {
     pub remote_sort_dir: crate::tui::hitmap::SortDir,
     pub fw_sort_col: usize,
     pub fw_sort_dir: crate::tui::hitmap::SortDir,
+}
+
+/// Only reuse cached firewall rules for the Ports collector once the firewall
+/// scope has actually been populated; otherwise `collect_ports` probes fresh.
+fn cached_firewall_for_ports(network: &NetworkState) -> Option<Vec<crate::firewall::Rule>> {
+    if network.loaded_firewall {
+        network.snapshot.as_ref().map(|s| s.firewall.clone())
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1755,6 +1775,7 @@ pub struct Fail2banState {
     pub detail_scroll: usize,
     pub message: Option<String>,
     pub action_rx: Option<Receiver<Result<(), String>>>,
+    pub config_apply_pending: bool,
 }
 
 /// Settings edited from `Containers > Runtime`.
@@ -1785,6 +1806,7 @@ pub struct MacState {
     pub filter_editing: bool,
     pub message: Option<String>,
     pub explanation: Option<String>,
+    pub pending_mode: Option<String>,
 }
 
 impl Default for MacState {
@@ -1805,6 +1827,7 @@ impl Default for MacState {
             filter_editing: false,
             message: None,
             explanation: None,
+            pending_mode: None,
         }
     }
 }
@@ -2388,6 +2411,7 @@ pub struct KernelState {
     pub filter_editing: bool,
     pub message: Option<String>,
     pub action_rx: Option<Receiver<Result<String, String>>>,
+    pub pending_sync: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -2759,6 +2783,95 @@ fn tree_left_navigation(row: Option<TreeRow>, collapsed: &mut BTreeSet<String>, 
     }
 }
 
+#[cfg(not(test))]
+fn ssh_directive_setting_key(directive: &str) -> Option<&'static str> {
+    match directive.to_ascii_lowercase().as_str() {
+        "port" => Some("ssh_port"),
+        "permitrootlogin" => Some("permit_root_login"),
+        "passwordauthentication" => Some("ssh_password_auth"),
+        "allowtcpforwarding" => Some("ssh_allow_tcp_forwarding"),
+        "allowagentforwarding" => Some("ssh_allow_agent_forwarding"),
+        "x11forwarding" => Some("ssh_x11_forwarding"),
+        "maxauthtries" => Some("ssh_max_auth_tries"),
+        "logingracetime" => Some("ssh_login_grace_time"),
+        "clientaliveinterval" => Some("ssh_client_alive_interval"),
+        "clientalivecountmax" => Some("ssh_client_alive_count_max"),
+        "permitemptypasswords" => Some("ssh_permit_empty_passwords"),
+        "persourcepenaltyexemptlist" => Some("ssh_penalty_exempt"),
+        _ => None,
+    }
+}
+
+fn normalize_ssh_setting_value(key: &str, value: &str) -> String {
+    let mut value = value.trim().to_string();
+    if matches!(
+        key,
+        "permit_root_login"
+            | "ssh_password_auth"
+            | "ssh_allow_tcp_forwarding"
+            | "ssh_allow_agent_forwarding"
+            | "ssh_x11_forwarding"
+            | "ssh_permit_empty_passwords"
+    ) {
+        value = value.to_ascii_lowercase();
+    }
+    if key == "permit_root_login" && value == "without-password" {
+        value = "prohibit-password".to_string();
+    }
+    if key == "ssh_penalty_exempt" && value.eq_ignore_ascii_case("none") {
+        value.clear();
+    }
+    value
+}
+
+#[cfg(not(test))]
+fn ini_section_value(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut in_section = false;
+    let mut found = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line[1..line.len() - 1].trim().eq_ignore_ascii_case(section);
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(key) {
+                let value = v.trim().trim_matches('"');
+                if !value.is_empty() {
+                    found = Some(value.to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(test))]
+fn sysctl_file_value(text: &str, wanted: &str) -> Option<String> {
+    let mut found = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == wanted {
+                let value = v.split('#').next().unwrap_or("").trim();
+                if !value.is_empty() {
+                    found = Some(value.to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
 impl App {
     pub fn new(ctx: Ctx, opts: TuiOptions) -> Self {
         let settings = ctx.settings.clone();
@@ -2851,11 +2964,17 @@ impl App {
             pending_service: None,
             guided_rx: None,
         };
-        if opts.state_loaded {
-            app.applied_settings = app.settings.clone();
-        }
         app.refresh_target_user();
         app.refresh_module_states();
+        if app.state_loaded {
+            for idx in 0..MODULE_ORDER.len() {
+                if matches!(app.module_states[idx], ModuleState::Applied) {
+                    app.copy_module_settings(MODULE_ORDER[idx]);
+                }
+            }
+        }
+        #[cfg(not(test))]
+        app.sync_managed_dropins_to_setup();
         let any_configured = app
             .module_states
             .iter()
@@ -3120,7 +3239,7 @@ impl App {
             Section::Interfaces => {
                 self.interfaces_sub = idx;
                 match idx {
-                    0 => self.ensure_network(),
+                    0 => self.ensure_network_scope(crate::netinfo::NetScope::Interfaces),
                     1 => self.refresh_routes(),
                     _ => self.refresh_arp(),
                 }
@@ -3130,7 +3249,7 @@ impl App {
                 self.network.subview = 1 + idx;
                 self.network.selected = 0;
                 self.network.scroll = 0;
-                self.ensure_network();
+                self.ensure_network_scope(crate::netinfo::NetScope::Ports);
             }
             Section::DnsHosts => {
                 self.dns_sub = idx;
@@ -3168,13 +3287,21 @@ impl App {
                     }
                     1 => {
                         self.containers.scroll = 0;
-                        self.refresh_containers();
+                        if self.containers.rows.is_empty() {
+                            self.refresh_containers();
+                        }
                     }
                     2 => {
                         self.containers.image_scroll = 0;
-                        self.refresh_images();
+                        if !self.containers.images_loaded {
+                            self.refresh_images();
+                        }
                     }
-                    _ => self.refresh_runtime(),
+                    _ => {
+                        if self.containers.runtime.is_none() {
+                            self.refresh_runtime();
+                        }
+                    }
                 }
             }
             Section::Cron => {
@@ -3215,11 +3342,13 @@ impl App {
                 match idx {
                     0 => {
                         self.ssh_view.scroll = 0;
-                        self.refresh_ssh_config();
+                        if self.ssh_view.load.is_none() {
+                            self.refresh_ssh_config();
+                        }
                     }
                     _ => {
                         self.ssh_view.login_scroll = 0;
-                        self.ensure_network();
+                        self.ensure_network_scope(crate::netinfo::NetScope::Ssh);
                     }
                 }
             }
@@ -3755,7 +3884,7 @@ impl App {
                         self.refresh_single(
                             "network",
                             self.network.rx.is_some(),
-                            Self::refresh_network,
+                            Self::refresh_network_current,
                         );
                     }
                     _ => {}
@@ -3991,8 +4120,25 @@ impl App {
             Ok(()) => {
                 if active {
                     self.dns_hosts.loaded = self.dns_hosts.resolved.clone();
+                    if !self.dry_run {
+                        let cfg = self.dns_hosts.resolved.clone();
+                        let servers = cfg.dns.split_whitespace().collect::<Vec<_>>().join(", ");
+                        let dot = if cfg.dns_over_tls.trim().is_empty() {
+                            "keep".to_string()
+                        } else {
+                            cfg.dns_over_tls.trim().to_string()
+                        };
+                        self.commit_live_settings(&[
+                            ("dns_servers", servers.as_str()),
+                            ("dns_over_tls", dot.as_str()),
+                        ]);
+                    }
                 } else {
                     self.dns_hosts.loaded_resolv = self.dns_hosts.resolv.clone();
+                    if !self.dry_run {
+                        let servers = self.dns_hosts.resolv.nameservers.join(", ");
+                        self.commit_live_setting("dns_servers", &servers);
+                    }
                 }
                 self.set_status("DNS configuration applied", StatusKind::Ok);
                 self.refresh_dns_hosts();
@@ -4536,12 +4682,106 @@ impl App {
         self.services.rx = Some(rx);
     }
 
-    fn refresh_network(&mut self) {
+    fn refresh_network_scope(&mut self, scope: crate::netinfo::NetScope) {
+        use crate::netinfo::NetScope;
         if self.network.rx.is_some() {
             return;
         }
-        let rx = spawn_bg(crate::netinfo::collect_snapshot);
+        let rx = match scope {
+            NetScope::Full => spawn_bg(|| (NetScope::Full, crate::netinfo::collect_snapshot())),
+            NetScope::Interfaces => {
+                spawn_bg(|| (NetScope::Interfaces, crate::netinfo::collect_interfaces()))
+            }
+            NetScope::Ports => {
+                let cached_firewall = cached_firewall_for_ports(&self.network);
+                spawn_bg(move || {
+                    (
+                        NetScope::Ports,
+                        crate::netinfo::collect_ports(cached_firewall),
+                    )
+                })
+            }
+            NetScope::Firewall => {
+                let cached_containers: BTreeMap<(u16, String), String> = self
+                    .network
+                    .snapshot
+                    .as_ref()
+                    .map(|s| {
+                        s.ports
+                            .iter()
+                            .filter(|p| !p.container.is_empty())
+                            .map(|p| ((p.port, p.proto.clone()), p.container.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                spawn_bg(move || {
+                    (
+                        NetScope::Firewall,
+                        crate::netinfo::collect_firewall(cached_containers),
+                    )
+                })
+            }
+            NetScope::Ssh => spawn_bg(|| (NetScope::Ssh, crate::netinfo::collect_ssh())),
+        };
         self.network.rx = Some(rx);
+    }
+
+    fn refresh_network_interfaces(&mut self) {
+        self.refresh_network_scope(crate::netinfo::NetScope::Interfaces);
+    }
+
+    fn refresh_network_ports(&mut self) {
+        self.refresh_network_scope(crate::netinfo::NetScope::Ports);
+    }
+
+    fn refresh_network_firewall(&mut self) {
+        self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
+    }
+
+    fn refresh_network_ssh(&mut self) {
+        self.refresh_network_scope(crate::netinfo::NetScope::Ssh);
+    }
+
+    /// Refresh the slice that backs the currently open network view.
+    fn refresh_network_current(&mut self) {
+        match self.section {
+            Section::Interfaces => self.refresh_network_interfaces(),
+            Section::Ports => self.refresh_network_ports(),
+            Section::Firewall => self.refresh_network_firewall(),
+            Section::Ssh => self.refresh_network_ssh(),
+            _ => self.refresh_network_scope(crate::netinfo::NetScope::Full),
+        }
+    }
+
+    fn network_scope_loaded(&self, scope: crate::netinfo::NetScope) -> bool {
+        use crate::netinfo::NetScope;
+        match scope {
+            NetScope::Full => self.network.snapshot.is_some(),
+            NetScope::Interfaces => self.network.loaded_interfaces,
+            NetScope::Ports => self.network.loaded_ports,
+            NetScope::Firewall => self.network.loaded_firewall,
+            NetScope::Ssh => self.network.loaded_ssh,
+        }
+    }
+
+    fn ensure_network_scope(&mut self, scope: crate::netinfo::NetScope) {
+        if self.network_scope_loaded(scope) {
+            return;
+        }
+        if self.network.rx.is_some() {
+            self.network.pending_scope = Some(scope);
+        } else {
+            self.refresh_network_scope(scope);
+        }
+    }
+
+    fn take_pending_network_scope(&mut self) -> Option<crate::netinfo::NetScope> {
+        let next = self.network.pending_scope.take()?;
+        if self.network_scope_loaded(next) {
+            None
+        } else {
+            Some(next)
+        }
     }
 
     fn refresh_log_sources(&mut self) {
@@ -5570,6 +5810,7 @@ impl App {
                 .map_err(|e| e.to_string())
         });
         self.fail2ban.action_rx = Some(rx);
+        self.fail2ban.config_apply_pending = true;
         self.fail2ban.message = Some("Applying fail2ban configuration".into());
     }
 
@@ -5800,6 +6041,25 @@ impl App {
             self.set_status("Another MAC action is still running", StatusKind::Warn);
             return;
         }
+        let pending_mode = match &action {
+            MacAction::SetRuntime(enforcing) => Some(
+                if *enforcing {
+                    "enforcing"
+                } else {
+                    "permissive"
+                }
+                .to_string(),
+            ),
+            MacAction::SetBootMode(mode) => {
+                let lower = mode.trim().to_ascii_lowercase();
+                if matches!(lower.as_str(), "enforcing" | "permissive") {
+                    Some(lower)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let mut ctx = self.make_action_ctx();
         self.mac.message = Some("Running MAC action".into());
         self.set_status("Running MAC action…", StatusKind::Info);
@@ -5851,6 +6111,7 @@ impl App {
             .map_err(|e| e.to_string())
         });
         self.mac.action_rx = Some(rx);
+        self.mac.pending_mode = pending_mode;
     }
 
     fn open_mac_install_semanage_confirm(&mut self) {
@@ -6540,7 +6801,11 @@ impl App {
                 self.ssh_view.login_last_selected = None;
             }
             KeyCode::Char('r') => {
-                self.refresh_single("network", self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_single(
+                    "network",
+                    self.network.rx.is_some(),
+                    Self::refresh_network_ssh,
+                );
             }
             _ => {}
         }
@@ -6952,6 +7217,8 @@ impl App {
         self.set_status(format!("{}…", label), StatusKind::Info);
         let rx = spawn_bg(move || {
             let is_zram = matches!(job, GuidedJob::Zram { .. });
+            let is_auto_updates = matches!(job, GuidedJob::AutoUpdates);
+            let is_container_apply = matches!(job, GuidedJob::ContainerApply { .. });
             let res = match job {
                 GuidedJob::Fail2banInstall => crate::fail2ban::install_fail2ban(&mut ctx),
                 GuidedJob::Fail2banStart => crate::fail2ban::start_fail2ban(&mut ctx),
@@ -7026,6 +7293,8 @@ impl App {
                     algo: ctx.settings.zram_algo.clone(),
                     priority: ctx.settings.zram_priority.clone(),
                 }),
+                auto_updates: is_auto_updates,
+                container_apply: is_container_apply,
             })
         });
         self.guided_rx = Some(rx);
@@ -7040,7 +7309,7 @@ impl App {
                 self.refresh_if_idle(self.mac.rx.is_some(), Self::refresh_mac);
             }
             Section::Firewall => {
-                self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network_firewall);
             }
             Section::Certs => {
                 self.refresh_if_idle(self.ssl_view.rx.is_some(), Self::refresh_ssl);
@@ -7202,6 +7471,23 @@ impl App {
             self.kernel.message = Some("Another kernel action is still running".into());
             return;
         }
+        let pending_sync: Vec<(String, String)> = match &action {
+            KernelAction::ToggleBbr(enable) => vec![(
+                "bbr".to_string(),
+                if *enable { "1" } else { "0" }.to_string(),
+            )],
+            KernelAction::TunedProfile(profile) => {
+                vec![("tuned_profile".to_string(), profile.clone())]
+            }
+            KernelAction::JournaldLimits { max_use, retention } => vec![
+                ("journald_system_max_use".to_string(), max_use.clone()),
+                ("journald_max_retention".to_string(), retention.clone()),
+            ],
+            KernelAction::FileLimit(value) => {
+                vec![("system_nofile".to_string(), value.clone())]
+            }
+            _ => Vec::new(),
+        };
         let mut ctx = self.make_action_ctx();
         self.kernel.message = Some("Running kernel action".into());
         let rx = spawn_bg(move || {
@@ -7225,6 +7511,7 @@ impl App {
             .map_err(|e| e.to_string())
         });
         self.kernel.action_rx = Some(rx);
+        self.kernel.pending_sync = pending_sync;
     }
 
     fn open_auto_updates_modal(&mut self) {
@@ -9665,6 +9952,180 @@ impl App {
         }
     }
 
+    /// Sync a setting that was applied externally (live menu or managed file)
+    /// into both `settings` and the applied baseline, but never clobber a key
+    /// the user has already dirtied in Setup.
+    pub(crate) fn sync_live_setting(&mut self, key: &str, value: &str) {
+        if meta::setting_meta_by_key(key).is_none() {
+            return;
+        }
+        if meta::setting_is_dirty(&self.settings, &self.applied_settings, key) {
+            return;
+        }
+        self.settings.set(key, value);
+        self.applied_settings.set(key, value);
+    }
+
+    pub(crate) fn commit_live_setting(&mut self, key: &str, value: &str) {
+        self.commit_live_settings(&[(key, value)]);
+    }
+
+    fn commit_live_settings(&mut self, pairs: &[(&str, &str)]) {
+        let mut touched = false;
+        for (key, value) in pairs {
+            if meta::setting_meta_by_key(key).is_none() {
+                continue;
+            }
+            self.settings.set(key, *value);
+            self.applied_settings.set(key, *value);
+            self.sync_module_selection_for_key(key);
+            touched = true;
+        }
+        if touched {
+            let _ = self.save_state_after_action();
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_managed_dropins_to_setup(&mut self) {
+        self.sync_ssh_dropin();
+        self.sync_fail2ban_dropin();
+        self.sync_dns_dropin();
+        self.sync_icmp_dropin();
+        self.sync_journald_dropin();
+        self.sync_nofile_dropin();
+        self.sync_applied_host_identity();
+    }
+
+    #[cfg(not(test))]
+    fn sync_ssh_dropin(&mut self) {
+        let Ok(text) = fs::read_to_string(crate::sshcfg::DROPIN_PATH) else {
+            return;
+        };
+        let mut seen: Vec<&'static str> = Vec::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.to_ascii_lowercase().starts_with("match ") {
+                continue;
+            }
+            let mut parts = line.splitn(2, char::is_whitespace);
+            let Some(directive) = parts.next() else {
+                continue;
+            };
+            let value = parts.next().unwrap_or("").trim();
+            if value.is_empty() {
+                continue;
+            }
+            let Some(key) = ssh_directive_setting_key(directive) else {
+                continue;
+            };
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            let normalized = normalize_ssh_setting_value(key, value);
+            self.sync_live_setting(key, &normalized);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_fail2ban_dropin(&mut self) {
+        let Ok(text) = fs::read_to_string(crate::fail2ban::TEMPER_JAIL) else {
+            return;
+        };
+        let cfg = crate::fail2ban::parse_config(&text);
+        for (key, value) in [
+            ("fail2ban_backend", cfg.backend.as_str()),
+            ("fail2ban_banaction", cfg.banaction.as_str()),
+            ("fail2ban_bantime", cfg.bantime.as_str()),
+            ("fail2ban_findtime", cfg.findtime.as_str()),
+            ("fail2ban_maxretry", cfg.maxretry.as_str()),
+            ("fail2ban_ignoreip", cfg.ignoreip.as_str()),
+        ] {
+            let value = value.trim();
+            if !value.is_empty() {
+                self.sync_live_setting(key, value);
+            }
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_dns_dropin(&mut self) {
+        let Ok(text) = fs::read_to_string(crate::dns::TEMPER_DROPIN) else {
+            return;
+        };
+        let mut cfg = crate::dns::ResolvedConfig::default();
+        cfg.parse_into(&text);
+        if !cfg.dns.trim().is_empty() {
+            let servers = cfg.dns.split_whitespace().collect::<Vec<_>>().join(", ");
+            self.sync_live_setting("dns_servers", &servers);
+        }
+        if !cfg.dns_over_tls.trim().is_empty() {
+            self.sync_live_setting("dns_over_tls", cfg.dns_over_tls.trim());
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_icmp_dropin(&mut self) {
+        let Ok(text) = fs::read_to_string("/etc/sysctl.d/99-temper-icmp.conf") else {
+            return;
+        };
+        if let Some(value) = sysctl_file_value(&text, "net.ipv4.icmp_echo_ignore_all") {
+            self.sync_live_setting(
+                "firewall_disable_ping",
+                if value == "1" { "1" } else { "0" },
+            );
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_journald_dropin(&mut self) {
+        let Ok(text) = fs::read_to_string("/etc/systemd/journald.conf.d/99-temper.conf") else {
+            return;
+        };
+        if let Some(value) = ini_section_value(&text, "Journal", "SystemMaxUse") {
+            self.sync_live_setting("journald_system_max_use", &value);
+        }
+        if let Some(value) = ini_section_value(&text, "Journal", "MaxRetentionSec") {
+            self.sync_live_setting("journald_max_retention", &value);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_nofile_dropin(&mut self) {
+        let Ok(text) = fs::read_to_string("/etc/systemd/system.conf.d/99-temper.conf") else {
+            return;
+        };
+        if let Some(value) = ini_section_value(&text, "Manager", "DefaultLimitNOFILE") {
+            self.sync_live_setting("system_nofile", &value);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn sync_applied_host_identity(&mut self) {
+        let Some(idx) = MODULE_ORDER.iter().position(|m| *m == "system") else {
+            return;
+        };
+        if !matches!(self.module_states[idx], ModuleState::Applied) {
+            return;
+        }
+        if let Ok(text) = fs::read_to_string("/etc/hostname") {
+            let name = text.trim();
+            if !name.is_empty() {
+                self.sync_live_setting("hostname", name);
+            }
+        }
+        if let Ok(text) = fs::read_to_string("/etc/timezone") {
+            let tz = text.trim();
+            if !tz.is_empty() {
+                self.sync_live_setting("timezone", tz);
+            }
+        }
+    }
+
     fn reset_module_baseline(&mut self, module: &str) {
         let defaults = Settings::default();
         for meta in meta::METAS.iter().filter(|m| m.module == module) {
@@ -9865,10 +10326,23 @@ impl App {
             }
         }
         if let Some(res) = fail2ban_done {
+            let config_apply = self.fail2ban.config_apply_pending;
+            self.fail2ban.config_apply_pending = false;
             match res {
                 Ok(()) => {
                     self.fail2ban.message = Some("fail2ban action applied".into());
                     self.set_status("fail2ban action applied", StatusKind::Ok);
+                    if config_apply && !self.dry_run {
+                        let cfg = self.fail2ban.config.clone();
+                        self.commit_live_settings(&[
+                            ("fail2ban_backend", cfg.backend.as_str()),
+                            ("fail2ban_banaction", cfg.banaction.as_str()),
+                            ("fail2ban_bantime", cfg.bantime.as_str()),
+                            ("fail2ban_findtime", cfg.findtime.as_str()),
+                            ("fail2ban_maxretry", cfg.maxretry.as_str()),
+                            ("fail2ban_ignoreip", cfg.ignoreip.as_str()),
+                        ]);
+                    }
                 }
                 Err(e) => {
                     let msg = format!("fail2ban action failed: {}", e);
@@ -9927,10 +10401,16 @@ impl App {
             }
         }
         if let Some(res) = mac_done {
+            let pending_mode = self.mac.pending_mode.take();
             match res {
                 Ok(msg) => {
                     self.mac.message = Some(msg.clone());
                     self.set_status(msg, StatusKind::Ok);
+                    if let Some(mode) = pending_mode {
+                        if !self.dry_run {
+                            self.commit_live_setting("mac_mode", &mode);
+                        }
+                    }
                 }
                 Err(e) => {
                     let msg = format!("MAC action failed: {}", e);
@@ -10133,6 +10613,41 @@ impl App {
                     self.ssh_view.message = Some(msg.clone());
                     self.set_status(msg, StatusKind::Ok);
                     self.ssh_view.loaded = self.ssh_view.draft.clone();
+                    if !self.dry_run {
+                        let loaded = self.ssh_view.loaded.clone();
+                        self.commit_live_settings(&[
+                            ("ssh_port", loaded.port.as_str()),
+                            ("permit_root_login", loaded.permit_root_login.as_str()),
+                            ("ssh_password_auth", loaded.password_authentication.as_str()),
+                            (
+                                "ssh_allow_tcp_forwarding",
+                                loaded.allow_tcp_forwarding.as_str(),
+                            ),
+                            (
+                                "ssh_allow_agent_forwarding",
+                                loaded.allow_agent_forwarding.as_str(),
+                            ),
+                            ("ssh_x11_forwarding", loaded.x11_forwarding.as_str()),
+                            ("ssh_max_auth_tries", loaded.max_auth_tries.as_str()),
+                            ("ssh_login_grace_time", loaded.login_grace_time.as_str()),
+                            (
+                                "ssh_client_alive_interval",
+                                loaded.client_alive_interval.as_str(),
+                            ),
+                            (
+                                "ssh_client_alive_count_max",
+                                loaded.client_alive_count_max.as_str(),
+                            ),
+                            (
+                                "ssh_permit_empty_passwords",
+                                loaded.permit_empty_passwords.as_str(),
+                            ),
+                            (
+                                "ssh_penalty_exempt",
+                                loaded.per_source_penalty_exempt_list.as_str(),
+                            ),
+                        ]);
+                    }
                     self.refresh_if_idle(self.ssh_view.rx.is_some(), Self::refresh_ssh_config);
                     if !self.dry_run && modules::ssh::guard_active() {
                         let deadline = modules::ssh::guard_deadline_epoch()
@@ -10212,7 +10727,10 @@ impl App {
                 Ok(msg) => {
                     self.network.message = Some(msg.clone());
                     self.set_status(msg, StatusKind::Ok);
-                    self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                    self.refresh_if_idle(
+                        self.network.rx.is_some(),
+                        Self::refresh_network_interfaces,
+                    );
                     self.refresh_if_idle(self.network.routes_rx.is_some(), Self::refresh_routes);
                     self.refresh_if_idle(self.network.arp_rx.is_some(), Self::refresh_arp);
                 }
@@ -10397,8 +10915,16 @@ impl App {
             }
         }
         if let Some(res) = kernel_done {
+            let pending_sync = std::mem::take(&mut self.kernel.pending_sync);
             match res {
                 Ok(msg) => {
+                    if !self.dry_run && !pending_sync.is_empty() {
+                        let pairs: Vec<(&str, &str)> = pending_sync
+                            .iter()
+                            .map(|(key, value)| (key.as_str(), value.as_str()))
+                            .collect();
+                        self.commit_live_settings(&pairs);
+                    }
                     self.kernel.message = Some(msg.clone());
                     self.set_status(msg, StatusKind::Ok);
                     self.kernel.sysctl_rx = None;
@@ -10575,14 +11101,36 @@ impl App {
         }
         if let Some(rx) = &self.network.rx {
             match rx.try_recv() {
-                Ok(snap) => {
+                Ok((scope, snap)) => {
+                    use crate::netinfo::NetScope;
                     self.finish_status_tag("network", "Refreshed", StatusKind::Ok);
-                    self.network.snapshot = Some(snap);
+                    match scope {
+                        NetScope::Full => {
+                            self.network.loaded_interfaces = true;
+                            self.network.loaded_ports = true;
+                            self.network.loaded_firewall = true;
+                            self.network.loaded_ssh = true;
+                        }
+                        NetScope::Interfaces => self.network.loaded_interfaces = true,
+                        NetScope::Ports => self.network.loaded_ports = true,
+                        NetScope::Firewall => self.network.loaded_firewall = true,
+                        NetScope::Ssh => self.network.loaded_ssh = true,
+                    }
+                    self.network
+                        .snapshot
+                        .get_or_insert_with(crate::netinfo::NetworkSnapshot::default)
+                        .merge_scope(scope, snap);
                     self.network.rx = None;
+                    if let Some(next) = self.take_pending_network_scope() {
+                        self.refresh_network_scope(next);
+                    }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.clear_status_tag("network");
-                    self.network.rx = None
+                    self.network.rx = None;
+                    if let Some(next) = self.take_pending_network_scope() {
+                        self.refresh_network_scope(next);
+                    }
                 }
                 Err(TryRecvError::Empty) => {}
             }
@@ -11258,10 +11806,41 @@ impl App {
             match res {
                 Ok(outcome) => {
                     if let Some(zram) = outcome.zram {
-                        self.settings.zram = zram.zram;
-                        self.settings.zram_size = zram.size;
-                        self.settings.zram_algo = zram.algo;
-                        self.settings.zram_priority = zram.priority;
+                        self.settings.zram = zram.zram.clone();
+                        self.settings.zram_size = zram.size.clone();
+                        self.settings.zram_algo = zram.algo.clone();
+                        self.settings.zram_priority = zram.priority.clone();
+                        if !self.dry_run {
+                            self.applied_settings.zram = zram.zram;
+                            self.applied_settings.zram_size = zram.size;
+                            self.applied_settings.zram_algo = zram.algo;
+                            self.applied_settings.zram_priority = zram.priority;
+                            let _ = self.save_state_after_action();
+                            self.sync_module_selection_for("memory");
+                        }
+                    }
+                    if outcome.auto_updates && !self.dry_run {
+                        for key in [
+                            "unattended_upgrades",
+                            "unattended_auto_reboot",
+                            "unattended_reboot_time",
+                        ] {
+                            let value = self.settings.get(key).to_string();
+                            self.applied_settings.set(key, value);
+                        }
+                        let _ = self.save_state_after_action();
+                        self.sync_module_selection_for("security");
+                    }
+                    if outcome.container_apply && !self.dry_run {
+                        for (key, _) in RUNTIME_SETTINGS {
+                            if meta::setting_meta_by_key(key).is_none() {
+                                continue;
+                            }
+                            let value = self.settings.get(key).to_string();
+                            self.applied_settings.set(key, value);
+                        }
+                        let _ = self.save_state_after_action();
+                        self.sync_module_selection_for("containers");
                     }
                     self.set_status(outcome.message, StatusKind::Ok);
                 }
@@ -11338,7 +11917,7 @@ impl App {
             Section::Diagnostics => {
                 self.diagnostics_sub = 0;
                 self.health.scroll = 0;
-                if self.health.report.is_none() || self.health_rx.is_none() {
+                if self.health.report.is_none() {
                     self.refresh_health();
                 }
             }
@@ -11363,8 +11942,8 @@ impl App {
             Section::Containers => {
                 self.open_tool(ToolKind::Stacks);
                 match self.containers_sub {
-                    1 => self.refresh_containers(),
-                    2 => self.refresh_images(),
+                    1 if self.containers.rows.is_empty() => self.refresh_containers(),
+                    2 if !self.containers.images_loaded => self.refresh_images(),
                     _ => {}
                 }
                 if self.containers.runtime.is_none() {
@@ -11386,7 +11965,7 @@ impl App {
                 self.network.selected = 0;
                 self.network.scroll = 0;
                 match self.interfaces_sub {
-                    0 => self.ensure_network(),
+                    0 => self.ensure_network_scope(crate::netinfo::NetScope::Interfaces),
                     1 => self.refresh_routes(),
                     _ => self.refresh_arp(),
                 }
@@ -11395,7 +11974,7 @@ impl App {
                 self.network.subview = 1 + self.ports_sub;
                 self.network.selected = 0;
                 self.network.scroll = 0;
-                self.ensure_network();
+                self.ensure_network_scope(crate::netinfo::NetScope::Ports);
             }
             Section::DnsHosts => {
                 self.dns_sub = 0;
@@ -11407,7 +11986,7 @@ impl App {
                 self.network.subview = 3;
                 self.network.selected = 0;
                 self.network.scroll = 0;
-                self.ensure_network();
+                self.ensure_network_scope(crate::netinfo::NetScope::Firewall);
             }
             Section::Fail2ban => self.open_tool(ToolKind::Fail2ban),
             Section::Mac => {
@@ -11416,12 +11995,16 @@ impl App {
                 self.mac.filter_editing = false;
                 self.mac.explanation = None;
                 self.mac.message = None;
-                self.refresh_if_idle(self.mac.rx.is_some(), Self::refresh_mac);
+                if self.mac.snapshot.is_none() {
+                    self.refresh_mac();
+                }
             }
             Section::Ssh => {
                 self.ssh_sub = 0;
                 self.ssh_view.scroll = 0;
-                self.refresh_if_idle(self.ssh_view.rx.is_some(), Self::refresh_ssh_config);
+                if self.ssh_view.load.is_none() {
+                    self.refresh_ssh_config();
+                }
             }
             Section::Users => self.open_tool(ToolKind::Users),
             Section::Certs => self.open_tool(ToolKind::Ssl),
@@ -13905,49 +14488,29 @@ impl App {
                         );
                     }
                     Tab::Network => {
-                        if self.section == Section::Ssh {
-                            if self.ssh_sub == 0 {
-                                self.refresh_single(
-                                    "ssh",
-                                    self.ssh_view.rx.is_some(),
-                                    Self::refresh_ssh_config,
-                                );
-                            } else {
-                                self.refresh_single(
-                                    "network",
-                                    self.network.rx.is_some(),
-                                    Self::refresh_network,
-                                );
-                            }
-                        } else if self.section == Section::Interfaces {
-                            match self.interfaces_sub {
-                                0 => {
-                                    self.refresh_single(
-                                        "network",
-                                        self.network.rx.is_some(),
-                                        Self::refresh_network,
-                                    );
-                                }
-                                1 => {
-                                    self.refresh_single(
-                                        "routes",
-                                        self.network.routes_rx.is_some(),
-                                        Self::refresh_routes,
-                                    );
-                                }
-                                _ => {
-                                    self.refresh_single(
-                                        "arp",
-                                        self.network.arp_rx.is_some(),
-                                        Self::refresh_arp,
-                                    );
-                                }
-                            }
+                        if self.section == Section::Ssh && self.ssh_sub == 0 {
+                            self.refresh_single(
+                                "ssh",
+                                self.ssh_view.rx.is_some(),
+                                Self::refresh_ssh_config,
+                            );
+                        } else if self.section == Section::Interfaces && self.interfaces_sub == 1 {
+                            self.refresh_single(
+                                "routes",
+                                self.network.routes_rx.is_some(),
+                                Self::refresh_routes,
+                            );
+                        } else if self.section == Section::Interfaces && self.interfaces_sub >= 2 {
+                            self.refresh_single(
+                                "arp",
+                                self.network.arp_rx.is_some(),
+                                Self::refresh_arp,
+                            );
                         } else {
                             self.refresh_single(
                                 "network",
                                 self.network.rx.is_some(),
-                                Self::refresh_network,
+                                Self::refresh_network_current,
                             );
                         }
                     }
@@ -14559,6 +15122,12 @@ impl App {
                                 let mut ctx = self.make_action_ctx();
                                 match crate::quick::set_dns(&mut ctx, &servers) {
                                     Ok(()) => {
+                                        if !self.dry_run {
+                                            self.commit_live_setting(
+                                                "dns_servers",
+                                                &servers.join(", "),
+                                            );
+                                        }
                                         self.set_status("DNS updated", StatusKind::Ok);
                                         self.refresh_dns_hosts();
                                     }
@@ -14642,10 +15211,8 @@ impl App {
                                             ),
                                             StatusKind::Ok,
                                         );
-                                        self.network.snapshot = None;
-                                        self.refresh_if_idle(
-                                            self.network.rx.is_some(),
-                                            Self::refresh_network,
+                                        self.refresh_network_scope(
+                                            crate::netinfo::NetScope::Firewall,
                                         );
                                     }
                                     Err(e) => self.set_status(
@@ -14681,11 +15248,7 @@ impl App {
                         match crate::firewall::unban_ip(&mut ctx, &raw) {
                             Ok(()) => {
                                 self.set_status(format!("Unbanned {}", raw), StatusKind::Ok);
-                                self.network.snapshot = None;
-                                self.refresh_if_idle(
-                                    self.network.rx.is_some(),
-                                    Self::refresh_network,
-                                );
+                                self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
                             }
                             Err(e) => {
                                 self.set_status(format!("Unban failed: {}", e), StatusKind::Error)
@@ -15832,8 +16395,7 @@ impl App {
                                 format!("Deleted firewall rule #{}", rule.num),
                                 StatusKind::Ok,
                             );
-                            self.network.snapshot = None;
-                            self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                            self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
                         }
                         Err(e) => {
                             self.set_status(format!("Delete failed: {}", e), StatusKind::Error)
@@ -15851,6 +16413,12 @@ impl App {
                 let mut ctx = self.make_action_ctx();
                 match crate::firewall::set_ping_disabled(&mut ctx, disable) {
                     Ok(()) => {
+                        if !self.dry_run {
+                            self.commit_live_setting(
+                                "firewall_disable_ping",
+                                if disable { "1" } else { "0" },
+                            );
+                        }
                         self.set_status(
                             if disable {
                                 "ICMP echo replies disabled"
@@ -15859,8 +16427,7 @@ impl App {
                             },
                             StatusKind::Ok,
                         );
-                        self.network.snapshot = None;
-                        self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                        self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
                     }
                     Err(e) => {
                         self.set_status(format!("ICMP change failed: {}", e), StatusKind::Error)
@@ -15941,34 +16508,42 @@ impl App {
                 };
                 let mut ctx = self.make_action_ctx();
                 match crate::firewall::set_firewall_enabled(&mut ctx, enable, &ssh_port) {
-                    Ok(()) => self.set_status(
-                        if enable {
-                            "Firewall enabled"
-                        } else {
-                            "Firewall disabled"
-                        },
-                        StatusKind::Ok,
-                    ),
+                    Ok(()) => {
+                        if !self.dry_run {
+                            self.commit_live_setting("firewall", if enable { "1" } else { "0" });
+                        }
+                        self.set_status(
+                            if enable {
+                                "Firewall enabled"
+                            } else {
+                                "Firewall disabled"
+                            },
+                            StatusKind::Ok,
+                        );
+                    }
                     Err(e) => {
                         self.set_status(format!("Firewall change failed: {}", e), StatusKind::Error)
                     }
                 }
-                self.network.snapshot = None;
-                self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
             }
             ConfirmAction::FirewallPolicy { policy } => {
                 let mut ctx = self.make_action_ctx();
                 match crate::firewall::set_default_incoming(&mut ctx, &policy) {
-                    Ok(()) => self.set_status(
-                        format!("Default incoming policy: {}", policy),
-                        StatusKind::Ok,
-                    ),
+                    Ok(()) => {
+                        if !self.dry_run {
+                            self.commit_live_setting("firewall_default_incoming", &policy);
+                        }
+                        self.set_status(
+                            format!("Default incoming policy: {}", policy),
+                            StatusKind::Ok,
+                        );
+                    }
                     Err(e) => {
                         self.set_status(format!("Policy change failed: {}", e), StatusKind::Error)
                     }
                 }
-                self.network.snapshot = None;
-                self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
             }
             ConfirmAction::CertbotRenew => {
                 self.spawn_certbot_action(CertbotAction::Renew);
@@ -16157,8 +16732,7 @@ impl App {
                             StatusKind::Error,
                         ),
                     }
-                    self.network.snapshot = None;
-                    self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                    self.refresh_network_scope(crate::netinfo::NetScope::Ports);
                 }
             }
             ConfirmAction::ApplyImport => {
@@ -16724,7 +17298,7 @@ impl App {
                 self.network.subview = 1 + self.ports_sub;
                 self.network.selected = 0;
                 self.network.scroll = 0;
-                self.ensure_network();
+                self.ensure_network_scope(crate::netinfo::NetScope::Ports);
             }
             KeyCode::Up => self.network.selected = self.network.selected.saturating_sub(1),
             KeyCode::Down => self.network_move_selection(1),
@@ -16867,8 +17441,7 @@ impl App {
                     ) {
                         Ok(()) => {
                             self.set_status("Container port guard restarted", StatusKind::Ok);
-                            self.network.snapshot = None;
-                            self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                            self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
                         }
                         Err(e) => self.set_status(
                             format!("Could not restart the guard: {}", e),
@@ -16898,15 +17471,13 @@ impl App {
                 self.network.last_selected = usize::MAX;
             }
             KeyCode::Char('r') => {
-                self.refresh_single("network", self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_single(
+                    "network",
+                    self.network.rx.is_some(),
+                    Self::refresh_network_current,
+                );
             }
             _ => {}
-        }
-    }
-
-    fn ensure_network(&mut self) {
-        if self.network.snapshot.is_none() && self.network.rx.is_none() {
-            self.refresh_network();
         }
     }
 
@@ -16926,8 +17497,7 @@ impl App {
                     format!("{} ok: {}/{}", verb, port.port, port.proto),
                     StatusKind::Ok,
                 );
-                self.network.snapshot = None;
-                self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
             }
             Err(e) => self.set_status(format!("{} failed: {}", verb, e), StatusKind::Error),
         }
@@ -17274,8 +17844,7 @@ impl App {
         match crate::firewall::ban_ip(&mut ctx, ip) {
             Ok(()) => {
                 self.set_status(format!("Banned {}", ip), StatusKind::Ok);
-                self.network.snapshot = None;
-                self.refresh_if_idle(self.network.rx.is_some(), Self::refresh_network);
+                self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
             }
             Err(e) => self.set_status(format!("Ban failed: {}", e), StatusKind::Error),
         }
@@ -17438,9 +18007,21 @@ impl App {
                 self.tools.audit.selected = 0;
                 self.tools.audit.scroll = 0;
             }
-            ToolKind::Users => self.refresh_users(),
-            ToolKind::Stacks => self.refresh_stacks(),
-            ToolKind::Fail2ban => self.refresh_fail2ban(),
+            ToolKind::Users => {
+                if self.users.accounts.is_empty() {
+                    self.refresh_users();
+                }
+            }
+            ToolKind::Stacks => {
+                if self.stacks.stacks.is_empty() {
+                    self.refresh_stacks();
+                }
+            }
+            ToolKind::Fail2ban => {
+                if self.fail2ban.snapshot.is_none() {
+                    self.refresh_fail2ban();
+                }
+            }
             ToolKind::Packages => match self.packages_sub {
                 0 => {
                     if !self.packages.updates_loaded {
@@ -17480,11 +18061,15 @@ impl App {
                     if self.tools.cleanup.plan.is_none() {
                         self.refresh_cleanup();
                     }
-                } else {
+                } else if !self.storage.loaded {
                     self.refresh_storage();
                 }
             }
-            ToolKind::DnsHosts => self.refresh_dns_hosts(),
+            ToolKind::DnsHosts => {
+                if self.dns_hosts.snapshot.is_none() {
+                    self.refresh_dns_hosts();
+                }
+            }
             ToolKind::Proxy => self.refresh_proxy_view(),
             ToolKind::State => {
                 self.config_view.file = if self.state_sub == 1 {
@@ -17495,9 +18080,21 @@ impl App {
                 self.refresh_config_view();
                 self.tools.audit.records = crate::audit::read(500);
             }
-            ToolKind::Vpn => self.refresh_vpn(),
-            ToolKind::SecurityAudit => self.refresh_sec_audit(),
-            ToolKind::Ssl => self.refresh_ssl(),
+            ToolKind::Vpn => {
+                if self.vpn.snapshot.is_none() {
+                    self.refresh_vpn();
+                }
+            }
+            ToolKind::SecurityAudit => {
+                if self.secaudit.report.is_none() {
+                    self.refresh_sec_audit();
+                }
+            }
+            ToolKind::Ssl => {
+                if self.ssl_view.certs.is_empty() && self.ssl_view.certbot.is_none() {
+                    self.refresh_ssl();
+                }
+            }
             ToolKind::Revert => self.refresh_revert_state(),
             ToolKind::Sync => {
                 self.sync_view.message = None;
@@ -17702,6 +18299,19 @@ impl App {
         };
         match result {
             Ok(()) => {
+                if !self.dry_run {
+                    match field {
+                        "hostname" => self.commit_live_setting("hostname", value.trim()),
+                        "timezone" => self.commit_live_setting("timezone", value.trim()),
+                        "locale" => self.commit_live_setting("locale", value.trim()),
+                        "dns" => {
+                            if let Ok(servers) = crate::quick::validate_dns_servers(value) {
+                                self.commit_live_setting("dns_servers", &servers.join(", "));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.set_status(format!("Updated {}", field), StatusKind::Ok);
                 self.refresh_if_idle(self.health_rx.is_some(), Self::refresh_health);
                 self.refresh_if_idle(
@@ -18833,6 +19443,19 @@ mod tests {
     }
 
     #[test]
+    fn normalize_ssh_setting_value_handles_permit_root_and_password_auth() {
+        assert_eq!(
+            normalize_ssh_setting_value("permit_root_login", "WITHOUT-PASSWORD"),
+            "prohibit-password"
+        );
+        assert_eq!(normalize_ssh_setting_value("permit_root_login", "No"), "no");
+        assert_eq!(
+            normalize_ssh_setting_value("ssh_password_auth", "YES"),
+            "yes"
+        );
+    }
+
+    #[test]
     fn spawn_bg_does_not_execute_closure_in_tests() {
         use std::sync::atomic::{AtomicBool, Ordering};
         static RAN: AtomicBool = AtomicBool::new(false);
@@ -19099,6 +19722,61 @@ mod tests {
                 "gnupg2".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn network_ports_use_firewall_cache_only_when_loaded_and_queue_pending_scopes() {
+        use crate::netinfo::{NetScope, NetworkSnapshot};
+        let rule = crate::firewall::Rule {
+            num: 1,
+            to: "22/tcp".into(),
+            action: "ALLOW".into(),
+            from: "Anywhere".into(),
+            kind: crate::firewall::RuleKind::Ufw,
+        };
+        let mut net = NetworkState {
+            snapshot: Some(NetworkSnapshot {
+                firewall: vec![rule],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(cached_firewall_for_ports(&net).is_none());
+        net.loaded_firewall = true;
+        assert_eq!(cached_firewall_for_ports(&net).unwrap().len(), 1);
+
+        // A scoped refresh already in flight queues the newly requested scope.
+        let mut app = test_app();
+        let (tx, rx) = channel();
+        drop(tx);
+        app.network.rx = Some(rx);
+        app.network.loaded_ports = false;
+        app.ensure_network_scope(NetScope::Ports);
+        assert_eq!(app.network.pending_scope, Some(NetScope::Ports));
+        assert!(app.network.rx.is_some());
+
+        // Already-loaded scopes are never queued.
+        app.network.pending_scope = None;
+        app.network.loaded_interfaces = true;
+        app.ensure_network_scope(NetScope::Interfaces);
+        assert_eq!(app.network.pending_scope, None);
+
+        // Taking the pending scope clears it and skips work already loaded.
+        app.network.pending_scope = Some(NetScope::Ports);
+        app.network.loaded_ports = true;
+        assert_eq!(app.take_pending_network_scope(), None);
+        assert_eq!(app.network.pending_scope, None);
+        app.network.pending_scope = Some(NetScope::Ports);
+        app.network.loaded_ports = false;
+        assert_eq!(app.take_pending_network_scope(), Some(NetScope::Ports));
+        assert_eq!(app.network.pending_scope, None);
+
+        // With no refresh in flight the scope starts immediately.
+        let mut idle = test_app();
+        idle.network.loaded_ports = false;
+        idle.ensure_network_scope(NetScope::Ports);
+        assert!(idle.network.rx.is_some());
+        assert_eq!(idle.network.pending_scope, None);
     }
 
     #[test]

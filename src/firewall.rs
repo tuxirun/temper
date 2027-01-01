@@ -338,17 +338,24 @@ fn prefer_ufw() -> bool {
     crate::sys::EnvInfo::detect().os_family == "debian"
 }
 
+/// Consolidated firewall state collected with the minimum number of
+/// subprocess calls. UFW needs a single `ufw status numbered` and firewalld a
+/// single `firewall-cmd --list-all` run.
+#[derive(Debug, Clone, Default)]
+pub struct FirewallSnapshot {
+    pub backend: String,
+    pub status: String,
+    pub active: bool,
+    pub rules: Vec<Rule>,
+}
+
 /// The backend currently in use, detected active-first.
 pub fn backend() -> &'static str {
-    let ufw_present = have("ufw");
-    let fw_present = have("firewall-cmd");
-    select_backend(
-        ufw_present,
-        ufw_present && ufw_active(),
-        fw_present,
-        fw_present && firewalld_active(),
-        prefer_ufw(),
-    )
+    match collect_snapshot().backend.as_str() {
+        "ufw" => "ufw",
+        "firewalld" => "firewalld",
+        _ => "none",
+    }
 }
 
 pub fn available() -> bool {
@@ -451,6 +458,160 @@ pub fn firewalld_status(state: &str) -> String {
     }
 }
 
+/// Parsed output of a single `firewall-cmd --list-all` call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirewalldAll {
+    pub zone: String,
+    pub active: bool,
+    pub target: String,
+    pub services: String,
+    pub ports: String,
+    pub rich_rules: Vec<String>,
+}
+
+/// Parse `firewall-cmd --list-all` output so one subprocess call yields the
+/// zone status, target, ports, services and rich rules.
+pub fn parse_firewalld_list_all(text: &str) -> FirewalldAll {
+    let mut out = FirewalldAll::default();
+    let mut first = true;
+    let mut in_rich = false;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        if first {
+            first = false;
+            let head = line.trim();
+            out.zone = head.split_whitespace().next().unwrap_or("").to_string();
+            out.active = head.contains("(active)");
+            continue;
+        }
+        if in_rich {
+            out.rich_rules.push(line.trim().to_string());
+            continue;
+        }
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let Some((key, value)) = trimmed.split_once(':') else {
+            // A continuation line (e.g. a wrapped rich rule) without a key.
+            if indent > 2 {
+                out.rich_rules.push(trimmed.to_string());
+            }
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "target" => out.target = value.to_string(),
+            "services" => out.services = value.to_string(),
+            "ports" => out.ports = value.to_string(),
+            "rich rules" => {
+                in_rich = true;
+                if !value.is_empty() {
+                    out.rich_rules.push(value.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Probe UFW once: `ufw status numbered` carries both the status line and the
+/// numbered rule table.
+fn probe_ufw() -> (bool, String, Vec<Rule>) {
+    if cfg!(test) {
+        return (false, String::new(), Vec::new());
+    }
+    match run(&["status", "numbered"]) {
+        Ok(text) => {
+            let first = text.lines().next().unwrap_or("").trim();
+            let active = first.starts_with("Status: active");
+            let status = if active {
+                "Status: active".to_string()
+            } else if first.is_empty() {
+                "(ufw unavailable)".to_string()
+            } else {
+                first.to_string()
+            };
+            (active, status, parse_numbered(&text))
+        }
+        Err(e) => (false, format!("(ufw unavailable: {})", e), Vec::new()),
+    }
+}
+
+/// Probe firewalld once: `firewall-cmd --list-all` yields status, target,
+/// ports, services and rich rules in a single subprocess call.
+fn probe_firewalld() -> (bool, String, Vec<Rule>) {
+    if cfg!(test) || !have("firewall-cmd") {
+        return (false, firewalld_status(""), Vec::new());
+    }
+    match firewall_cmd(&["--list-all"]) {
+        Ok(text) => {
+            let all = parse_firewalld_list_all(&text);
+            let active = all.active || !all.zone.is_empty();
+            let rules = parse_firewalld(&all.ports, &all.services, &all.rich_rules.join("\n"));
+            (active, firewalld_status("running"), rules)
+        }
+        Err(_) => (false, firewalld_status("not running"), Vec::new()),
+    }
+}
+
+/// Collect the active backend, its status and its rules with one probe per
+/// candidate frontend (and only probing the second frontend when needed).
+pub fn collect_snapshot() -> FirewallSnapshot {
+    let ufw_present = have("ufw");
+    let fw_present = have("firewall-cmd");
+    let prefer = prefer_ufw();
+    let mut ufw: Option<(bool, String, Vec<Rule>)> = None;
+    let mut fw: Option<(bool, String, Vec<Rule>)> = None;
+    if prefer {
+        if ufw_present {
+            ufw = Some(probe_ufw());
+        }
+        if !ufw.as_ref().map(|p| p.0).unwrap_or(false) && fw_present {
+            fw = Some(probe_firewalld());
+        }
+    } else {
+        if fw_present {
+            fw = Some(probe_firewalld());
+        }
+        if !fw.as_ref().map(|p| p.0).unwrap_or(false) && ufw_present {
+            ufw = Some(probe_ufw());
+        }
+    }
+    let ufw_active = ufw.as_ref().map(|p| p.0).unwrap_or(false);
+    let fw_active = fw.as_ref().map(|p| p.0).unwrap_or(false);
+    let backend = select_backend(ufw_present, ufw_active, fw_present, fw_active, prefer);
+    match backend {
+        "ufw" => {
+            let (active, status, rules) = ufw.unwrap_or_default();
+            FirewallSnapshot {
+                backend: "ufw".into(),
+                status,
+                active,
+                rules,
+            }
+        }
+        "firewalld" => {
+            let (active, status, rules) = fw.unwrap_or_default();
+            FirewallSnapshot {
+                backend: "firewalld".into(),
+                status,
+                active,
+                rules,
+            }
+        }
+        _ => FirewallSnapshot {
+            backend: "none".into(),
+            status: "(no supported firewall frontend found)".into(),
+            active: false,
+            rules: Vec::new(),
+        },
+    }
+}
+
 /// Explain why firewall edits are unavailable, if they are.
 pub fn manage_note() -> Option<&'static str> {
     if available() {
@@ -461,37 +622,15 @@ pub fn manage_note() -> Option<&'static str> {
 }
 
 pub fn status_text() -> String {
-    match backend() {
-        "ufw" => run(&["status"]).unwrap_or_else(|e| format!("(ufw unavailable: {})", e)),
-        "firewalld" => {
-            let state = Command::new("firewall-cmd")
-                .arg("--state")
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_default();
-            firewalld_status(&state)
-        }
-        _ => "(no supported firewall frontend found)".to_string(),
-    }
+    collect_snapshot().status
 }
 
 pub fn rules() -> Vec<Rule> {
-    match backend() {
-        "ufw" => run(&["status", "numbered"])
-            .map(|t| parse_numbered(&t))
-            .unwrap_or_default(),
-        "firewalld" => {
-            let ports = firewall_cmd(&["--list-ports"]).unwrap_or_default();
-            let services = firewall_cmd(&["--list-services"]).unwrap_or_default();
-            let rich = firewall_cmd(&["--list-rich-rules"]).unwrap_or_default();
-            parse_firewalld(&ports, &services, &rich)
-        }
-        _ => Vec::new(),
-    }
+    collect_snapshot().rules
 }
 
 pub fn is_active() -> bool {
-    status_text().contains("Status: active")
+    collect_snapshot().active
 }
 
 pub fn add_rule(ctx: &mut Ctx, port: &str, proto: &str, from: Option<&str>) -> Result<()> {
@@ -1267,6 +1406,44 @@ Status: active
             firewalld_status("not running"),
             "Status: inactive (firewalld)"
         );
+    }
+
+    #[test]
+    fn parses_firewall_cmd_list_all_single_call() {
+        let text = "\
+public (active)
+  target: default
+  icmp-block-inversion: no
+  interfaces: eth0
+  sources:
+  services: ssh dhcpv6-client
+  ports: 80/tcp 443/tcp
+  protocols:
+  masquerade: no
+  forward-ports:
+  source-ports:
+  icmp-blocks: echo-request
+  rich rules:
+\trule family=\"ipv4\" source address=\"203.0.113.9\" drop
+\trule family=\"ipv4\" source address=\"198.51.100.7\" port port=\"8080\" protocol=\"tcp\" accept
+";
+        let all = parse_firewalld_list_all(text);
+        assert_eq!(all.zone, "public");
+        assert!(all.active);
+        assert_eq!(all.target, "default");
+        assert_eq!(all.services, "ssh dhcpv6-client");
+        assert_eq!(all.ports, "80/tcp 443/tcp");
+        assert_eq!(all.rich_rules.len(), 2);
+        let rules = parse_firewalld(&all.ports, &all.services, &all.rich_rules.join("\n"));
+        assert_eq!(rules.len(), 6);
+        assert_eq!(rules[5].from, "198.51.100.7");
+
+        // A zone without the `(active)` marker is reported inactive.
+        let inactive = parse_firewalld_list_all("public\n  target: default\n  ports:\n");
+        assert_eq!(inactive.zone, "public");
+        assert!(!inactive.active);
+        assert!(inactive.ports.is_empty());
+        assert!(inactive.rich_rules.is_empty());
     }
 
     #[test]

@@ -381,14 +381,38 @@ pub fn parse_dnf_versionlocks(text: &str) -> BTreeSet<String> {
     out
 }
 
+/// DNF's versionlock plugin stores its locks in one of these files. When no
+/// file exists or none has entries, there is nothing held and spawning
+/// `dnf versionlock list` (slow Python startup) can be skipped entirely.
+const DNF_VERSIONLOCK_FILES: &[&str] = &[
+    "/etc/dnf/plugins/versionlock.list",
+    "/etc/dnf/versionlock.toml",
+];
+
+fn versionlock_config_has_entries(paths: &[&str]) -> bool {
+    paths.iter().any(|path| {
+        fs::read_to_string(path)
+            .map(|text| {
+                text.lines()
+                    .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+            })
+            .unwrap_or(false)
+    })
+}
+
 fn installed_holds() -> BTreeSet<String> {
     match detect_mgr() {
         Some("apt") => capture("apt-mark", &["showhold"])
             .map(|t| parse_apt_holds(&t))
             .unwrap_or_default(),
-        Some("dnf") => capture("dnf", &["-q", "versionlock", "list"])
-            .map(|t| parse_dnf_versionlocks(&t))
-            .unwrap_or_default(),
+        Some("dnf") => {
+            if !versionlock_config_has_entries(DNF_VERSIONLOCK_FILES) {
+                return BTreeSet::new();
+            }
+            capture("dnf", &["-q", "versionlock", "list"])
+                .map(|t| parse_dnf_versionlocks(&t))
+                .unwrap_or_default()
+        }
         _ => BTreeSet::new(),
     }
 }
@@ -1716,6 +1740,28 @@ oldbash.x86_64   4.4-1.el9   baseos
         assert!(locks.contains("httpd"), "{:?}", locks);
         assert!(!locks.contains("excluded"));
         assert!(parse_dnf_versionlocks("").is_empty());
+    }
+
+    #[test]
+    fn dnf_versionlock_config_presence_skips_empty_files() {
+        let dir = std::env::temp_dir().join(format!("temper-vlock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("versionlock.list");
+        let toml = dir.join("versionlock.toml");
+        let paths = [list.to_str().unwrap(), toml.to_str().unwrap()];
+        // Neither file exists: nothing can be locked.
+        assert!(!versionlock_config_has_entries(&paths));
+        // An empty or comment-only file is still no locks.
+        fs::write(&list, "\n# comment\n").unwrap();
+        assert!(!versionlock_config_has_entries(&paths));
+        // A file with entries means `dnf versionlock list` is worth running.
+        fs::write(&list, "0:nginx-1.24.0-1.el9.x86_64\n").unwrap();
+        assert!(versionlock_config_has_entries(&paths));
+        fs::write(&list, "").unwrap();
+        fs::write(&toml, "add = [\"nginx-0:1.24.0-1.el9.*\"]\n").unwrap();
+        assert!(versionlock_config_has_entries(&paths));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

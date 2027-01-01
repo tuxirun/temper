@@ -192,44 +192,13 @@ fn ssh_info() -> (String, String, String) {
 }
 
 fn firewall_info() -> (bool, String, usize) {
-    match crate::firewall::backend() {
-        "ufw" => {
-            if let Some(out) = capture("ufw", &["status"]) {
-                let first = out.lines().next().unwrap_or("").trim();
-                let active = first.eq_ignore_ascii_case("Status: active");
-                let rules = out
-                    .lines()
-                    .skip(1)
-                    .map(str::trim)
-                    .filter(|l| {
-                        let u = l.to_ascii_uppercase();
-                        u.contains("ALLOW")
-                            || u.contains("DENY")
-                            || u.contains("REJECT")
-                            || u.contains("LIMIT")
-                    })
-                    .count();
-                return (active, "ufw".into(), rules);
-            }
-            (false, "ufw".into(), 0)
-        }
-        "firewalld" => {
-            let active = capture("firewall-cmd", &["--state"]).as_deref() == Some("running");
-            let rules = if active {
-                let mut count = 0usize;
-                for arg in ["--list-ports", "--list-services"] {
-                    if let Some(out) = capture("firewall-cmd", &[arg]) {
-                        count += out.split_whitespace().count();
-                    }
-                }
-                count
-            } else {
-                0
-            };
-            (active, "firewalld".into(), rules)
-        }
-        _ => (false, "not installed".into(), 0),
-    }
+    let snap = crate::firewall::collect_snapshot();
+    let backend = if snap.backend == "none" {
+        "not installed".into()
+    } else {
+        snap.backend
+    };
+    (snap.active, backend, snap.rules.len())
 }
 
 fn fail2ban_state() -> String {
@@ -305,6 +274,29 @@ fn needs_restarting_exit_reboots(code: Option<i32>) -> bool {
     code == Some(1)
 }
 
+fn clock_info() -> (String, String) {
+    if have("timedatectl") {
+        let tz = capture("timedatectl", &["show", "-p", "Timezone", "--value"])
+            .unwrap_or_else(|| "unknown".into());
+        let sync = capture("timedatectl", &["show", "-p", "NTPSynchronized", "--value"])
+            .unwrap_or_default();
+        let ntp = if sync.is_empty() {
+            "unknown".into()
+        } else if sync == "yes" {
+            "synchronized".into()
+        } else {
+            "not synchronized".into()
+        };
+        (tz, ntp)
+    } else {
+        let tz = fs::read_to_string("/etc/timezone")
+            .ok()
+            .and_then(|t| t.lines().next().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        (tz, "unavailable".into())
+    }
+}
+
 impl SystemDashboard {
     pub fn collect() -> Self {
         let env = crate::sys::EnvInfo::detect();
@@ -329,34 +321,40 @@ impl SystemDashboard {
                 parts.join(" / ")
             })
             .unwrap_or_else(|| "unknown".into());
-        let (timezone, ntp) = if have("timedatectl") {
-            let tz = capture("timedatectl", &["show", "-p", "Timezone", "--value"])
-                .unwrap_or_else(|| "unknown".into());
-            let sync = capture("timedatectl", &["show", "-p", "NTPSynchronized", "--value"])
-                .unwrap_or_default();
-            let ntp = if sync.is_empty() {
-                "unknown".into()
-            } else if sync == "yes" {
-                "synchronized".into()
-            } else {
-                "not synchronized".into()
-            };
-            (tz, ntp)
-        } else {
-            let tz = fs::read_to_string("/etc/timezone")
-                .ok()
-                .and_then(|t| t.lines().next().map(str::to_string))
-                .unwrap_or_else(|| "unknown".into());
-            (tz, "unavailable".into())
-        };
-        let swap_detail = collect_swap();
-        let primary_ip = collect_primary_ip();
-        let (firewall_active, firewall_backend, firewall_rules_count) = firewall_info();
-        let (ssh_port, ssh_password_auth, ssh_root_login) = ssh_info();
-        let fail2ban_state = fail2ban_state();
-        let (mac_kind, mac_state, mac_enforcing) = crate::mac::mac_summary_for_dashboard();
-        let failed_units = failed_systemd_units();
-        let reboot_required = reboot_required();
+        // Every expensive subprocess probe runs concurrently so the first
+        // Dashboard paint waits for the slowest probe, not their sum.
+        let (
+            (timezone, ntp),
+            swap_detail,
+            primary_ip,
+            (firewall_active, firewall_backend, firewall_rules_count),
+            (ssh_port, ssh_password_auth, ssh_root_login),
+            fail2ban_state,
+            (mac_kind, mac_state, mac_enforcing),
+            failed_units,
+            reboot_required,
+        ) = std::thread::scope(|s| {
+            let clock_h = s.spawn(clock_info);
+            let swap_h = s.spawn(collect_swap);
+            let ip_h = s.spawn(collect_primary_ip);
+            let fw_h = s.spawn(firewall_info);
+            let ssh_h = s.spawn(ssh_info);
+            let f2b_h = s.spawn(fail2ban_state);
+            let mac_h = s.spawn(crate::mac::mac_summary_for_dashboard);
+            let units_h = s.spawn(failed_systemd_units);
+            let reboot_h = s.spawn(reboot_required);
+            (
+                clock_h.join().unwrap_or_default(),
+                swap_h.join().unwrap_or_default(),
+                ip_h.join().unwrap_or_default(),
+                fw_h.join().unwrap_or_default(),
+                ssh_h.join().unwrap_or_default(),
+                f2b_h.join().unwrap_or_default(),
+                mac_h.join().unwrap_or_default(),
+                units_h.join().unwrap_or_default(),
+                reboot_h.join().unwrap_or_default(),
+            )
+        });
         Self {
             os,
             family: env.os_family.clone(),

@@ -322,6 +322,79 @@ fn setup_ntp(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
+/// Normalize `TEMPER_DNS_OVER_TLS`: empty/`keep` leaves the setting untouched.
+pub fn normalize_dns_over_tls(value: &str) -> Result<String> {
+    let v = value.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "" | "keep" => Ok("keep".into()),
+        "yes" | "opportunistic" | "no" => Ok(v),
+        _ => bail!("TEMPER_DNS_OVER_TLS must be keep, yes, opportunistic or no"),
+    }
+}
+
+fn configure_dns(ctx: &mut Ctx) -> Result<()> {
+    let raw_servers = ctx.settings.dns_servers.trim().to_string();
+    let dot_raw = ctx.settings.dns_over_tls.trim().to_ascii_lowercase();
+    if raw_servers.is_empty() && matches!(dot_raw.as_str(), "" | "keep") {
+        ctx.log.info(
+            "DNS settings unchanged (TEMPER_DNS_SERVERS is empty and TEMPER_DNS_OVER_TLS=keep)",
+        );
+        return Ok(());
+    }
+    let dot = normalize_dns_over_tls(&ctx.settings.dns_over_tls)?;
+    let servers = if raw_servers.is_empty() {
+        Vec::new()
+    } else {
+        match crate::quick::validate_dns_servers(&raw_servers) {
+            Ok(s) => s,
+            Err(e) => {
+                ctx.log.error(&format!("Invalid TEMPER_DNS_SERVERS: {}", e));
+                return Err(e);
+            }
+        }
+    };
+    let snap = crate::dns::collect_snapshot();
+    if snap.resolved_active {
+        let mut cfg = crate::dns::ResolvedConfig::load();
+        if !servers.is_empty() {
+            cfg.set("dns", &servers.join(" "));
+        }
+        if dot != "keep" {
+            cfg.set("dns_over_tls", &dot);
+        }
+        crate::dns::apply_resolved_config(ctx, &cfg)?;
+        ctx.log.ok(&format!(
+            "DNS configured via systemd-resolved (DNS={}, DNSOverTLS={})",
+            if cfg.dns.trim().is_empty() {
+                "<unchanged>".to_string()
+            } else {
+                cfg.dns.clone()
+            },
+            if cfg.dns_over_tls.trim().is_empty() {
+                "<default>".to_string()
+            } else {
+                cfg.dns_over_tls.clone()
+            }
+        ));
+    } else if !servers.is_empty() {
+        if dot != "keep" {
+            ctx.log.info(
+                "DNS-over-TLS requires systemd-resolved; applying plain DNS servers to /etc/resolv.conf only",
+            );
+        }
+        crate::quick::set_dns(ctx, &servers)?;
+        ctx.log.ok(&format!(
+            "DNS servers configured via /etc/resolv.conf: {}",
+            servers.join(" ")
+        ));
+    } else {
+        ctx.log.info(
+            "systemd-resolved is not active; DNS-over-TLS requires systemd-resolved (set TEMPER_DNS_SERVERS to override /etc/resolv.conf)",
+        );
+    }
+    Ok(())
+}
+
 fn set_hostname(ctx: &mut Ctx) -> Result<()> {
     let h = ctx.settings.hostname.trim().to_string();
     if h.is_empty() {
@@ -600,6 +673,7 @@ pub fn run(ctx: &mut Ctx) -> Result<()> {
     check_reboot_required(ctx);
     track(set_timezone(ctx), &mut failed);
     track(setup_ntp(ctx), &mut failed);
+    track(configure_dns(ctx), &mut failed);
     track(set_hostname(ctx), &mut failed);
     track(set_locale(ctx), &mut failed);
     track(qemu_agent(ctx), &mut failed);
@@ -612,7 +686,7 @@ pub fn run(ctx: &mut Ctx) -> Result<()> {
 pub fn summary(ctx: &Ctx) -> String {
     let s = &ctx.settings;
     format!(
-        "Updates: {} | distro-upgrade: {} | cleanup: {}\nTimezone: {} | NTP: {} | locale: {}\nHostname: {}\nQEMU guest agent: {} (detected virt: {})",
+        "Updates: {} | distro-upgrade: {} | cleanup: {}\nTimezone: {} | NTP: {} | locale: {}\nHostname: {}\nDNS servers: {} | DNS-over-TLS: {}\nQEMU guest agent: {} (detected virt: {})",
         s.update,
         s.distro_upgrade,
         s.cleanup,
@@ -620,6 +694,8 @@ pub fn summary(ctx: &Ctx) -> String {
         s.ntp,
         if s.locale.is_empty() { "<unchanged>" } else { &s.locale },
         if s.hostname.is_empty() { "<unchanged>" } else { &s.hostname },
+        if s.dns_servers.trim().is_empty() { "<unchanged>" } else { &s.dns_servers },
+        if s.dns_over_tls.trim().is_empty() { "keep" } else { &s.dns_over_tls },
         s.qemu_agent,
         ctx.env.virt_label()
     )
@@ -636,6 +712,51 @@ pub fn uninstall(ctx: &mut Ctx, _purge_packages: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_over_tls_validation_accepts_known_modes() {
+        assert_eq!(normalize_dns_over_tls("").unwrap(), "keep");
+        assert_eq!(normalize_dns_over_tls("keep").unwrap(), "keep");
+        assert_eq!(normalize_dns_over_tls(" YES ").unwrap(), "yes");
+        assert_eq!(
+            normalize_dns_over_tls("opportunistic").unwrap(),
+            "opportunistic"
+        );
+        assert_eq!(normalize_dns_over_tls("no").unwrap(), "no");
+        assert!(normalize_dns_over_tls("maybe").is_err());
+    }
+
+    #[test]
+    fn configure_dns_is_noop_by_default_and_rejects_invalid_values() {
+        let mut ctx = Ctx::new(crate::config::Settings::default(), false, true, false);
+        configure_dns(&mut ctx).expect("default DNS settings are a no-op");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run context has a log file"))
+                .unwrap_or_default();
+        assert!(log.contains("DNS settings unchanged"), "{log}");
+
+        let mut ctx = Ctx::new(
+            crate::config::Settings {
+                dns_over_tls: "sometimes".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        assert!(configure_dns(&mut ctx).is_err());
+
+        let mut ctx = Ctx::new(
+            crate::config::Settings {
+                dns_servers: "not-an-ip".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        assert!(configure_dns(&mut ctx).is_err());
+    }
 
     #[test]
     fn needs_restarting_exit_code_one_only_means_reboot_required() {

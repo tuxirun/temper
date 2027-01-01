@@ -140,7 +140,11 @@ Views:
   The manifest persists per-module `applied` / `failed` outcomes: applied
   modules start unchecked, failed modules stay auto-queued with an inline
   failure banner and `[F] Failed` quick-select, and editing any setting
-  auto-queues its module.
+  auto-queues its module. Applied modules keep their saved values as the
+  dirty-tracking baseline, and live-menu changes (Host & Time, DNS & Hosts,
+  SSH Config, Fail2ban Config, Firewall, SELinux/MAC, Kernel Tuned & Limits,
+  Storage Swap, Packages auto-updates and Containers Runtime) stay
+  synchronized with `Setup` instead of showing false `●N` dirty markers.
 - `Host & Time`: hostname, timezone, locale (`/etc/locale.conf` `LANG`, written with
   `localectl set-locale` or atomically) and NTP. `Space`/`Enter` edits the
   highlighted field, `s` syncs the clock, `r` refreshes the cached values,
@@ -439,6 +443,8 @@ are never deleted automatically.
 | `TEMPER_NTP` | `1` | Enable NTP (existing chrony/chronyd, else systemd-timesyncd, else install chrony). |
 | `TEMPER_HOSTNAME` | *(empty)* | Hostname to set and map to `127.0.1.1` in `/etc/hosts`; empty keeps it. |
 | `TEMPER_LOCALE` | `en_US.UTF-8` | UTF-8 locale to generate and configure; empty skips. |
+| `TEMPER_DNS_SERVERS` | *(empty)* | Comma/space-separated DNS servers applied via systemd-resolved (`99-temper-dns.conf`) or `/etc/resolv.conf`; empty keeps the current servers. |
+| `TEMPER_DNS_OVER_TLS` | `keep` | DNS-over-TLS mode for systemd-resolved: `keep`, `yes`, `opportunistic` or `no`. |
 | `TEMPER_QEMU_AGENT` | `auto` | `auto` installs/starts `qemu-guest-agent` on KVM/QEMU/Proxmox DMI; `yes`/`no` force. |
 
 ### Packages, shell & aliases (module 3 / `packages`)
@@ -452,6 +458,7 @@ are never deleted automatically.
 | `TEMPER_LSD_CONFIG_PATH` | `/etc/lsd/config.yaml` | Legacy: canonical lsd config path (also written to `/etc/xdg/lsd/config.yaml`). |
 | `TEMPER_INSTALL_ALIASES` | `1` | Deploy global aliases and zsh hook. |
 | `TEMPER_ALIASES_FILE` | `/etc/profile.d/aliases.sh` | Global aliases file. |
+| `TEMPER_BASH_COMPLETION` | `1` | Install `bash-completion` and deploy tab-completion for the temper CLI (`/etc/profile.d/99-temper-completion.sh`). |
 
 ### Memory & ZRAM (module 4 / `memory`)
 
@@ -551,6 +558,9 @@ ASCII `user: <name>`) or press `Ctrl+U` to open the Target User switcher.
 | `TEMPER_FIREWALL` | `1` | Configure `ufw` (Debian family) or `firewalld` (RedHat family): deny incoming, allow outgoing, allow SSH first. |
 | `TEMPER_FIREWALL_PORTS` | *(empty)* | Extra allowed ports, for example `80/tcp,443/tcp,443/udp,8080,9000:9010/tcp`. |
 | `TEMPER_FIREWALL_DOCKER_PROTECT` | `0` | Enable the `DOCKER-USER` inbound guard for published Docker ports. |
+| `TEMPER_FIREWALL_DEFAULT_INCOMING` | `deny` | Default incoming firewall policy: `deny` or `reject`. |
+| `TEMPER_FIREWALL_DISABLE_PING` | `0` | Disable IPv4/IPv6 ICMP echo replies (and add the firewalld ICMP block). |
+| `TEMPER_MAC_MODE` | `keep` | SELinux / AppArmor enforcement mode applied by the security module: `keep`, `enforcing` or `permissive`. |
 | `TEMPER_FAIL2BAN` | `1` | Install and configure fail2ban. |
 | `TEMPER_FAIL2BAN_BACKEND` | `systemd` | fail2ban backend. |
 | `TEMPER_FAIL2BAN_BANACTION` | `auto` | `auto` (nftables-multiport, installs nftables, falls back to iptables-multiport), or an explicit action name. |

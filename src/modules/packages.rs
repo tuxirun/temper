@@ -17,6 +17,84 @@ use std::process::Command;
 pub const LSD_CONFIG_CANONICAL: &str = "/etc/lsd/config.yaml";
 pub const LSD_CONFIG_CONTENT: &str = include_str!("templates/lsd-config.yaml");
 pub const ALIASES_CONTENT: &str = include_str!("templates/aliases.sh");
+pub const COMPLETION_PROFILE_PATH: &str = "/etc/profile.d/99-temper-completion.sh";
+pub const TEMPER_COMPLETION_PATH: &str = "/usr/share/bash-completion/completions/temper";
+
+/// Interactive bash shells load `bash_completion` early, before `_init_completion`
+/// helper usage; keep it idempotent, POSIX-sh safe and safe when the package is absent.
+pub const COMPLETION_PROFILE_SCRIPT: &str = r#"# Managed by temper - load bash-completion for interactive bash shells
+if [ -n "${BASH_VERSION:-}" ]; then
+    case "$-" in
+        *i*)
+            if ! type _init_completion >/dev/null 2>&1; then
+                if [ -r /usr/share/bash-completion/bash_completion ]; then
+                    . /usr/share/bash-completion/bash_completion
+                elif [ -r /etc/bash_completion ]; then
+                    . /etc/bash_completion
+                fi
+            fi
+            ;;
+    esac
+fi
+"#;
+
+/// Tab-completion for the temper CLI flags declared in `src/cli.rs`.
+pub const TEMPER_COMPLETION_SCRIPT: &str = r#"# bash completion for temper
+_temper_complete() {
+    local cur prev opts
+    if declare -F _init_completion >/dev/null 2>&1; then
+        _init_completion || return
+    else
+        cur="${COMP_WORDS[COMP_CWORD]}"
+        prev="${COMP_WORDS[COMP_CWORD-1]}"
+    fi
+    opts="--help --version -y -v --dry-run --unattended --yes --non-interactive --config --config-b64 --no-state --reset-state --health --audit --uninstall --purge-packages --update --install --verbose --export-json --export-env --export-b64 --proxy-on --proxy-off --confirm-ssh --check-update --cleanup"
+    case "$prev" in
+        --config)
+            if declare -F _filedir >/dev/null 2>&1; then
+                _filedir
+            else
+                COMPREPLY=( $(compgen -f -- "$cur") )
+            fi
+            return 0
+            ;;
+        --uninstall)
+            COMPREPLY=( $(compgen -W "all proxy system packages memory tuned systemd ssh security containers" -- "$cur") )
+            return 0
+            ;;
+        --config-b64)
+            COMPREPLY=()
+            return 0
+            ;;
+    esac
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+        return 0
+    fi
+    COMPREPLY=( $(compgen -f -- "$cur") )
+}
+complete -F _temper_complete temper
+"#;
+
+/// Install the `bash-completion` package and deploy the temper completion hooks.
+fn configure_bash_completion(ctx: &mut Ctx) -> Result<()> {
+    if !is_truthy(&ctx.settings.bash_completion) {
+        return Ok(());
+    }
+    if !ctx.dry_run {
+        let _ = pkg_install_optional(ctx, &["bash-completion".to_string()]);
+    } else {
+        ctx.log
+            .info("[dry-run] would install bash-completion if missing");
+    }
+    ctx.write_config_file(COMPLETION_PROFILE_PATH, 0o644, COMPLETION_PROFILE_SCRIPT);
+    ctx.write_config_file(TEMPER_COMPLETION_PATH, 0o644, TEMPER_COMPLETION_SCRIPT);
+    ctx.log.info(&format!(
+        "Bash completion configured ({} and {})",
+        COMPLETION_PROFILE_PATH, TEMPER_COMPLETION_PATH
+    ));
+    Ok(())
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -506,6 +584,10 @@ pub fn run(ctx: &mut Ctx) -> Result<()> {
         deploy_global_aliases(ctx);
         deploy_zsh_alias_hook(ctx);
     }
+    if let Err(e) = configure_bash_completion(ctx) {
+        ctx.log
+            .warn(&format!("Bash completion setup failed: {} (continuing)", e));
+    }
     match failed {
         Some(e) => Err(e),
         None => Ok(()),
@@ -520,8 +602,15 @@ pub fn summary(ctx: &Ctx) -> String {
     }
     let lsd_on = lsd_requested(ctx);
     out.push_str(&format!(
-        "lsd: {} (custom config {}; global config {})\nGlobal aliases: {} ({})",
-        lsd_on, s.lsd_custom_config, LSD_CONFIG_CANONICAL, s.install_aliases, s.aliases_file
+        "lsd: {} (custom config {}; global config {})\nGlobal aliases: {} ({})\nBash completion: {} ({}; {})",
+        lsd_on,
+        s.lsd_custom_config,
+        LSD_CONFIG_CANONICAL,
+        s.install_aliases,
+        s.aliases_file,
+        s.bash_completion,
+        COMPLETION_PROFILE_PATH,
+        TEMPER_COMPLETION_PATH
     ));
     out
 }
@@ -578,6 +667,8 @@ pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
             }
         }
     }
+    crate::uninstall::purge_unmanifested(ctx, "packages", COMPLETION_PROFILE_PATH);
+    crate::uninstall::purge_unmanifested(ctx, "packages", TEMPER_COMPLETION_PATH);
     crate::uninstall::purge_unmanifested(ctx, "packages", LSD_CONFIG_CANONICAL);
     crate::uninstall::purge_unmanifested(ctx, "packages", "/etc/xdg/lsd/config.yaml");
     let custom = ctx.settings.lsd_config_path.trim().to_string();
@@ -645,5 +736,108 @@ mod tests {
         assert!(ALIASES_CONTENT.contains("alias ports=\"${_temper_sudo}"));
         assert!(ALIASES_CONTENT.contains("unset _temper_sudo"));
         assert!(LSD_CONFIG_CONTENT.contains("icons:"));
+    }
+
+    #[test]
+    fn completion_profile_sources_bash_completion_for_interactive_shells() {
+        assert!(COMPLETION_PROFILE_SCRIPT.contains("[ -n \"${BASH_VERSION:-}\" ]"));
+        assert!(!COMPLETION_PROFILE_SCRIPT.contains("[["));
+        assert!(COMPLETION_PROFILE_SCRIPT.contains("case \"$-\" in"));
+        assert!(COMPLETION_PROFILE_SCRIPT.contains("*i*)"));
+        assert!(COMPLETION_PROFILE_SCRIPT.contains("type _init_completion"));
+        assert!(COMPLETION_PROFILE_SCRIPT.contains("/usr/share/bash-completion/bash_completion"));
+        assert!(COMPLETION_PROFILE_SCRIPT.contains("/etc/bash_completion"));
+        assert!(COMPLETION_PROFILE_SCRIPT.contains(". /usr/share/bash-completion/bash_completion"));
+        assert_eq!(
+            COMPLETION_PROFILE_PATH,
+            "/etc/profile.d/99-temper-completion.sh"
+        );
+    }
+
+    #[test]
+    fn temper_completion_script_covers_cli_flags() {
+        for flag in [
+            "--help",
+            "--version",
+            "-y",
+            "-v",
+            "--dry-run",
+            "--unattended",
+            "--yes",
+            "--non-interactive",
+            "--config",
+            "--config-b64",
+            "--no-state",
+            "--reset-state",
+            "--health",
+            "--audit",
+            "--uninstall",
+            "--purge-packages",
+            "--update",
+            "--install",
+            "--verbose",
+            "--export-json",
+            "--export-env",
+            "--export-b64",
+            "--proxy-on",
+            "--proxy-off",
+            "--confirm-ssh",
+            "--check-update",
+            "--cleanup",
+        ] {
+            assert!(
+                TEMPER_COMPLETION_SCRIPT.contains(flag),
+                "missing completion flag {}",
+                flag
+            );
+        }
+        for removed in ["--modules", "--save-state"] {
+            assert!(
+                !TEMPER_COMPLETION_SCRIPT.contains(removed),
+                "completion still mentions unknown flag {}",
+                removed
+            );
+        }
+        assert!(TEMPER_COMPLETION_SCRIPT.contains("complete -F _temper_complete temper"));
+        assert!(TEMPER_COMPLETION_SCRIPT.contains("compgen -W"));
+        assert_eq!(
+            TEMPER_COMPLETION_PATH,
+            "/usr/share/bash-completion/completions/temper"
+        );
+    }
+
+    #[test]
+    fn bash_completion_deploy_is_dry_run_safe_and_setting_gated() {
+        let mut ctx = Ctx::new(
+            Settings {
+                bash_completion: "0".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        configure_bash_completion(&mut ctx).expect("disabled completion is a no-op");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run context has a log file"))
+                .unwrap_or_default();
+        assert!(!log.contains(COMPLETION_PROFILE_PATH), "{log}");
+
+        let mut ctx = Ctx::new(
+            Settings {
+                bash_completion: "1".into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        configure_bash_completion(&mut ctx).expect("dry-run completion setup");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run context has a log file"))
+                .unwrap_or_default();
+        assert!(log.contains(COMPLETION_PROFILE_PATH), "{log}");
+        assert!(log.contains(TEMPER_COMPLETION_PATH), "{log}");
+        assert!(log.contains("mode 0644"), "{log}");
     }
 }

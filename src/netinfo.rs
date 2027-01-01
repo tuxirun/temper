@@ -151,10 +151,13 @@ pub fn parse_ip_addr(text: &str) -> BTreeMap<String, (Vec<String>, Vec<String>)>
 }
 
 pub fn interfaces() -> Vec<Iface> {
-    let addrs = run("ip", &["-o", "addr", "show"])
-        .map(|t| parse_ip_addr(&t))
-        .unwrap_or_default();
-    let link_flags = run("ip", &["-o", "link", "show"])
+    let (addr_text, link_text) = std::thread::scope(|s| {
+        let addr = s.spawn(|| run("ip", &["-o", "addr", "show"]));
+        let link = s.spawn(|| run("ip", &["-o", "link", "show"]));
+        (addr.join().unwrap_or(None), link.join().unwrap_or(None))
+    });
+    let addrs = addr_text.map(|t| parse_ip_addr(&t)).unwrap_or_default();
+    let link_flags = link_text
         .map(|t| parse_ip_link_flags(&t))
         .unwrap_or_default();
     let mut names: Vec<String> = Vec::new();
@@ -333,6 +336,16 @@ pub fn remote_activity() -> Vec<RemoteActivity> {
         .unwrap_or_default()
 }
 
+/// Which slice of the network snapshot a background collector refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetScope {
+    Full,
+    Interfaces,
+    Ports,
+    Firewall,
+    Ssh,
+}
+
 /// A single snapshot of everything the Network tab renders. Collecting it
 /// shells out to `ip`, `ss`, `ufw` and `journalctl`, so callers run it on a
 /// background thread.
@@ -352,6 +365,38 @@ pub struct NetworkSnapshot {
     pub docker_guard: String,
     pub ipv6_enabled: bool,
     pub ssh_summary: Vec<(String, String)>,
+}
+
+impl NetworkSnapshot {
+    /// Merge a scoped refresh into this snapshot without wiping unrelated
+    /// fields (for example, refreshing the firewall keeps interfaces, logins
+    /// and remote connections intact).
+    pub fn merge_scope(&mut self, scope: NetScope, incoming: NetworkSnapshot) {
+        match scope {
+            NetScope::Full => *self = incoming,
+            NetScope::Interfaces => self.interfaces = incoming.interfaces,
+            NetScope::Ports => {
+                self.ports = incoming.ports;
+                self.remotes = incoming.remotes;
+            }
+            NetScope::Firewall => {
+                self.ports = incoming.ports;
+                self.firewall = incoming.firewall;
+                self.firewall_status = incoming.firewall_status;
+                self.firewall_active = incoming.firewall_active;
+                self.firewall_backend = incoming.firewall_backend;
+                self.ping_disabled = incoming.ping_disabled;
+                self.docker_guard = incoming.docker_guard;
+                self.ipv6_enabled = incoming.ipv6_enabled;
+                self.ssh_client = incoming.ssh_client;
+            }
+            NetScope::Ssh => {
+                self.logins = incoming.logins;
+                self.ssh_summary = incoming.ssh_summary;
+                self.ssh_client = incoming.ssh_client;
+            }
+        }
+    }
 }
 
 fn ssh_summary() -> Vec<(String, String)> {
@@ -417,32 +462,152 @@ fn ssh_summary() -> Vec<(String, String)> {
     ]
 }
 
-pub fn collect_snapshot() -> NetworkSnapshot {
-    let firewall_status = crate::firewall::status_text();
-    let firewall = crate::firewall::rules();
-    let containers = container_port_map();
-    let fw_map = firewall_port_map(&firewall);
-    let mut ports = listening_ports();
-    for port in &mut ports {
+fn populate_port_maps(
+    ports: &mut [ListenPort],
+    containers: &BTreeMap<(u16, String), String>,
+    firewall: &[crate::firewall::Rule],
+) {
+    let fw_map = firewall_port_map(firewall);
+    for port in ports {
         let key = (port.port, port.proto.clone());
         port.container = containers.get(&key).cloned().unwrap_or_default();
         port.firewall = fw_map.get(&key).cloned().unwrap_or_else(|| "none".into());
     }
+}
+
+/// Fast Interfaces collector: `/sys/class/net` plus `ip -o addr show` only.
+/// Never runs firewall, `ss`, `journalctl` or container probes.
+pub fn collect_interfaces() -> NetworkSnapshot {
     NetworkSnapshot {
         interfaces: interfaces(),
-        ports,
-        remotes: remote_activity(),
-        firewall,
-        firewall_active: firewall_status.contains("Status: active"),
-        firewall_status,
-        logins: crate::logs::read_ssh_logs(),
-        ssh_client: crate::sys::current_ssh_client_raw(),
-        firewall_backend: crate::firewall::backend_label().to_string(),
-        ping_disabled: crate::firewall::ping_disabled(),
-        docker_guard: crate::firewall::docker_guard_status(),
-        ipv6_enabled: crate::firewall::ipv6_enabled(),
-        ssh_summary: ssh_summary(),
+        ..Default::default()
     }
+}
+
+/// Fast SSH Logins collector: auth log/journal SSH logins and the SSH
+/// summary only. Never runs firewall, interfaces, `ss` or container probes.
+pub fn collect_ssh() -> NetworkSnapshot {
+    let (logins, ssh_summary, ssh_client) = std::thread::scope(|s| {
+        let logins_h = s.spawn(crate::logs::read_ssh_logs);
+        let summary_h = s.spawn(ssh_summary);
+        let client_h = s.spawn(crate::sys::current_ssh_client_raw);
+        (
+            logins_h.join().unwrap_or_default(),
+            summary_h.join().unwrap_or_default(),
+            client_h.join().unwrap_or_default(),
+        )
+    });
+    NetworkSnapshot {
+        logins,
+        ssh_summary,
+        ssh_client,
+        ..Default::default()
+    }
+}
+
+/// Fast Firewall collector: firewall rules/status, IPv6/ping toggles, docker
+/// guard status and listening ports (for the `USED` column) only. SSH logins,
+/// `sshd -T` and `ss -ntu` connections are never probed. Container names come
+/// from the cached map so no `docker`/`podman` process is spawned.
+pub fn collect_firewall(cached_containers: BTreeMap<(u16, String), String>) -> NetworkSnapshot {
+    let (fw, mut ports, docker_guard, ssh_client) = std::thread::scope(|s| {
+        let fw_h = s.spawn(crate::firewall::collect_snapshot);
+        let ports_h = s.spawn(listening_ports);
+        let guard_h = s.spawn(crate::firewall::docker_guard_status);
+        let client_h = s.spawn(crate::sys::current_ssh_client_raw);
+        (
+            fw_h.join().unwrap_or_default(),
+            ports_h.join().unwrap_or_default(),
+            guard_h.join().unwrap_or_default(),
+            client_h.join().unwrap_or_default(),
+        )
+    });
+    populate_port_maps(&mut ports, &cached_containers, &fw.rules);
+    NetworkSnapshot {
+        ports,
+        firewall: fw.rules,
+        firewall_active: fw.active,
+        firewall_status: fw.status,
+        firewall_backend: fw.backend,
+        ping_disabled: crate::firewall::ping_disabled(),
+        docker_guard,
+        ipv6_enabled: crate::firewall::ipv6_enabled(),
+        ssh_client,
+        ..Default::default()
+    }
+}
+
+/// Fast Ports collector: listening ports, remote connections and container
+/// port mappings plus the cached firewall rules (or a parallel firewall probe
+/// when no cache exists). Independent probes run concurrently.
+pub fn collect_ports(cached_firewall: Option<Vec<crate::firewall::Rule>>) -> NetworkSnapshot {
+    let need_firewall = cached_firewall.is_none();
+    let (mut ports, remotes, containers, fetched_firewall) = std::thread::scope(|s| {
+        let ports_h = s.spawn(listening_ports);
+        let remotes_h = s.spawn(remote_activity);
+        let containers_h = s.spawn(container_port_map);
+        let fw_h = if need_firewall {
+            Some(s.spawn(|| crate::firewall::collect_snapshot().rules))
+        } else {
+            None
+        };
+        let ports = ports_h.join().unwrap_or_default();
+        let remotes = remotes_h.join().unwrap_or_default();
+        let containers = containers_h.join().unwrap_or_default();
+        let firewall = match fw_h {
+            Some(h) => h.join().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        (ports, remotes, containers, firewall)
+    });
+    let firewall = cached_firewall.unwrap_or(fetched_firewall);
+    populate_port_maps(&mut ports, &containers, &firewall);
+    NetworkSnapshot {
+        ports,
+        remotes,
+        ..Default::default()
+    }
+}
+
+/// Full snapshot collector: every independent probe runs concurrently so the
+/// wall-clock cost is the slowest probe, not their sum.
+pub fn collect_snapshot() -> NetworkSnapshot {
+    std::thread::scope(|s| {
+        let ifaces_h = s.spawn(interfaces);
+        let ports_h = s.spawn(listening_ports);
+        let remotes_h = s.spawn(remote_activity);
+        let containers_h = s.spawn(container_port_map);
+        let firewall_h = s.spawn(crate::firewall::collect_snapshot);
+        let logins_h = s.spawn(crate::logs::read_ssh_logs);
+        let summary_h = s.spawn(ssh_summary);
+        let guard_h = s.spawn(crate::firewall::docker_guard_status);
+        let client_h = s.spawn(crate::sys::current_ssh_client_raw);
+        let interfaces = ifaces_h.join().unwrap_or_default();
+        let mut ports = ports_h.join().unwrap_or_default();
+        let remotes = remotes_h.join().unwrap_or_default();
+        let containers = containers_h.join().unwrap_or_default();
+        let fw = firewall_h.join().unwrap_or_default();
+        let logins = logins_h.join().unwrap_or_default();
+        let ssh_summary = summary_h.join().unwrap_or_default();
+        let docker_guard = guard_h.join().unwrap_or_default();
+        let ssh_client = client_h.join().unwrap_or_default();
+        populate_port_maps(&mut ports, &containers, &fw.rules);
+        NetworkSnapshot {
+            interfaces,
+            ports,
+            remotes,
+            firewall: fw.rules,
+            firewall_active: fw.active,
+            firewall_status: fw.status,
+            logins,
+            ssh_client,
+            firewall_backend: fw.backend,
+            ping_disabled: crate::firewall::ping_disabled(),
+            docker_guard,
+            ipv6_enabled: crate::firewall::ipv6_enabled(),
+            ssh_summary,
+        }
+    })
 }
 
 /// Map published host ports from `docker/podman ps` output to container names.
@@ -833,6 +998,89 @@ Netid State  Recv-Q Send-Q Local Peer
             map.get(&(8081, "tcp".into())).map(String::as_str),
             Some("rootless-web")
         );
+    }
+
+    #[test]
+    fn scoped_merge_preserves_unrelated_snapshot_fields() {
+        let mut base = NetworkSnapshot {
+            interfaces: vec![Iface {
+                name: "eth0".into(),
+                ..Default::default()
+            }],
+            ports: vec![ListenPort {
+                port: 22,
+                proto: "tcp".into(),
+                process: "sshd (1)".into(),
+                firewall: "ALLOW".into(),
+                ..Default::default()
+            }],
+            remotes: vec![RemoteActivity {
+                ip: "203.0.113.9".into(),
+                total: 3,
+                ..Default::default()
+            }],
+            logins: vec![crate::logs::LoginEvent {
+                accepted: true,
+                user: "root".into(),
+                source_ip: "203.0.113.9".into(),
+                method: "publickey".into(),
+                time: "Dec 20 12:00:00".into(),
+            }],
+            ssh_summary: vec![("Port".into(), "22".into())],
+            firewall_status: "Status: active".into(),
+            firewall_backend: "ufw".into(),
+            ..Default::default()
+        };
+        // Interfaces refresh leaves everything else intact.
+        base.merge_scope(
+            NetScope::Interfaces,
+            NetworkSnapshot {
+                interfaces: vec![Iface {
+                    name: "eth1".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(base.interfaces.len(), 1);
+        assert_eq!(base.interfaces[0].name, "eth1");
+        assert_eq!(base.ports.len(), 1);
+        assert_eq!(base.remotes.len(), 1);
+        assert_eq!(base.logins.len(), 1);
+        assert_eq!(base.firewall_backend, "ufw");
+
+        // Firewall refresh updates firewall/port slice without wiping logins
+        // or remote connections.
+        base.merge_scope(
+            NetScope::Firewall,
+            NetworkSnapshot {
+                firewall_backend: "firewalld".into(),
+                firewall_status: "Status: active (firewalld)".into(),
+                docker_guard: "guard active".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(base.firewall_backend, "firewalld");
+        assert_eq!(base.docker_guard, "guard active");
+        assert!(base.ports.is_empty());
+        assert_eq!(base.remotes.len(), 1);
+        assert_eq!(base.logins.len(), 1);
+        assert_eq!(base.ssh_summary.len(), 1);
+        assert_eq!(base.interfaces[0].name, "eth1");
+
+        // SSH refresh only replaces logins/summary.
+        base.merge_scope(
+            NetScope::Ssh,
+            NetworkSnapshot {
+                logins: Vec::new(),
+                ssh_summary: vec![("Port".into(), "2222".into())],
+                ..Default::default()
+            },
+        );
+        assert!(base.logins.is_empty());
+        assert_eq!(base.ssh_summary[0].1, "2222");
+        assert_eq!(base.firewall_backend, "firewalld");
+        assert_eq!(base.interfaces[0].name, "eth1");
     }
 
     #[test]

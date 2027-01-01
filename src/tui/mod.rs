@@ -237,6 +237,115 @@ mod tests {
         )
     }
 
+    #[test]
+    fn sync_live_setting_updates_both_and_preserves_user_dirty_edits() {
+        let mut app = test_app();
+        app.settings.hostname = "box.example".into();
+        app.applied_settings.hostname = "box.example".into();
+        app.selected.fill(false);
+
+        app.sync_live_setting("hostname", "live-name");
+        assert_eq!(app.settings.hostname, "live-name");
+        assert_eq!(app.applied_settings.hostname, "live-name");
+        assert!(!meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "hostname"
+        ));
+        let system_idx = crate::sys::MODULE_ORDER
+            .iter()
+            .position(|m| *m == "system")
+            .expect("system module index");
+        assert!(!app.selected[system_idx]);
+
+        // A Setup edit that was not applied must win over a managed file sync.
+        app.settings.hostname = "pending-user-name".into();
+        app.sync_live_setting("hostname", "from-dropin");
+        assert_eq!(app.settings.hostname, "pending-user-name");
+        assert_eq!(app.applied_settings.hostname, "live-name");
+        assert!(meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "hostname"
+        ));
+    }
+
+    #[test]
+    fn commit_live_setting_keeps_setup_value_and_baseline_together() {
+        let mut app = test_app();
+        app.commit_live_setting("ssh_port", "2222");
+        assert_eq!(app.settings.ssh_port, "2222");
+        assert_eq!(app.applied_settings.ssh_port, "2222");
+        assert!(!meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "ssh_port"
+        ));
+        assert_eq!(
+            meta::module_modified_count(&app.settings, &app.applied_settings, "ssh"),
+            0
+        );
+
+        app.commit_live_setting("firewall_disable_ping", "1");
+        assert_eq!(app.settings.firewall_disable_ping, "1");
+        assert_eq!(app.applied_settings.firewall_disable_ping, "1");
+        assert!(!meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "firewall_disable_ping"
+        ));
+        assert_eq!(
+            meta::module_modified_count(&app.settings, &app.applied_settings, "security"),
+            0
+        );
+    }
+
+    #[test]
+    fn app_new_with_state_loaded_does_not_mark_applied_settings_dirty() {
+        let settings = crate::config::Settings {
+            last_modules: "system".into(),
+            hostname: "applied-host".into(),
+            timezone: "Asia/Tehran".into(),
+            ssh_port: "2222".into(),
+            ..crate::config::Settings::default()
+        };
+        let ctx = crate::sys::Ctx::new(settings, false, true, false);
+        let app = App::new(
+            ctx,
+            TuiOptions {
+                dry_run: true,
+                verbose: false,
+                no_state: true,
+                state_loaded: true,
+                config_set_proxy_url: false,
+            },
+        );
+        let system_idx = crate::sys::MODULE_ORDER
+            .iter()
+            .position(|m| *m == "system")
+            .expect("system module index");
+        assert!(matches!(
+            app.module_states[system_idx],
+            app::ModuleState::Applied
+        ));
+        assert!(!meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "hostname"
+        ));
+        assert!(!meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "timezone"
+        ));
+        // Unapplied modules keep the default baseline so pending edits show.
+        assert!(meta::setting_is_dirty(
+            &app.settings,
+            &app.applied_settings,
+            "ssh_port"
+        ));
+    }
+
     fn frame_text(app: &mut App, width: u16, height: u16) -> String {
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
