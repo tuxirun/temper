@@ -45,20 +45,20 @@ binary, cleanly toward upcoming `0.6.x` / `1.0.0` milestones.
 
 ## Current Baseline & Last 3-5 Changes
 
-- `Cargo.toml` version: `0.6.0-pre.27`.
+- `Cargo.toml` version: `0.6.0-pre.28`.
 - Live `HEAD`: `main`; working tree clean.
-- Latest tag: `v0.6.0-pre.27`.
+- Latest tag: `v0.6.0-pre.28`.
 - Last 5 commits (`git log -n 5 --oneline`, verbatim):
-  - `🔖 chore(release): bump version to 0.6.0-pre.27`
-  - `2ccfff0 ⚡ feat(tui,modules): fast scoped probes, bash-completion, Setup parity, and live-state sync`
-  - `c603d13 🔖 chore(release): bump version to 0.6.0-pre.26`
-  - `9ad24c3 ✨ feat(tui,manifest): separate module queue from persisted applied/failed state and add failure retry UX`
-  - `a1ed120 📸 docs(screenshots): refresh for v0.6.0-pre.25 [skip ci]`
+  - `🔖 chore(release): bump version to 0.6.0-pre.28`
+  - `049c92e ✨ feat(tui): polish empty states, j/k navigation, help parity, and Setup dimming`
+  - `29d804a ✨ feat(tui,firewall): add live host drift detection and named firewall services UX`
+  - `347d427 🔖 chore(release): bump version to 0.6.0-pre.27`
+  - `346864a ⚡ feat(tui,modules): fast scoped probes, bash-completion, Setup parity, and live-state sync`
 - New baseline highlights:
-  - Scoped concurrent network/dashboard probes with cached tabs (no full-snapshot refetch on every tab).
-  - `bash-completion` package deployed plus `temper` CLI bash completion script.
-  - Setup parity for DNS, Firewall policy + ping, and SELinux/AppArmor MAC controls.
-  - Setup and live-menu baseline synchronization keeps applied settings and live state in sync.
+  - Live host drift detection with `[D] Drift` action and named firewall services with `[s] Services` batch picker.
+  - Explicit idle/loading states for network and VPN views.
+  - Consistent `j`/`k` navigation across views plus help/docs parity.
+  - Actionable empty states and Setup `dim_if` gating.
 
 ## Open Issues
 
