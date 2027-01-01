@@ -58,8 +58,10 @@ keys). URLs are fetched with the proxy when the proxy is enabled.
 
 - Saved state: `/etc/temper/config.toml`, mode `0600`, root only. Override the
   path with `TEMPER_STATE_FILE`. `TEMPER_ADMIN_PASSWORD` and
-  `TEMPER_SSH_PUBKEY` are never written to it. Last selected modules and last
-  run timestamp are saved.
+  `TEMPER_SSH_PUBKEY` are never written to it. Proxy URL `user:pass@` userinfo
+  is stripped before saving (unparseable credentialed URLs are dropped), while
+  non-credentialed proxy URLs are preserved. Last selected modules and last run
+  timestamp are saved.
 - UI state: the last open page (section, active sub-tab and sidebar collapse
   state) is saved atomically with mode `0600` at
   `$XDG_STATE_HOME/temper/ui-state.json`, falling back to

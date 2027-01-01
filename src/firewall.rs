@@ -337,16 +337,43 @@ pub fn is_blanket(from: &str) -> bool {
     )
 }
 
+/// True when a TCP port spec (single port, comma list or inclusive range)
+/// covers `target_port`.
+pub fn port_spec_covers_port(spec: &str, target_port: u16) -> bool {
+    let first = spec.split_whitespace().next().unwrap_or("").trim();
+    let (ports, proto) = first
+        .split_once('/')
+        .map(|(ports, proto)| (ports, proto.trim()))
+        .unwrap_or((first, "any"));
+    if !proto.eq_ignore_ascii_case("any") && !proto.eq_ignore_ascii_case("tcp") {
+        return false;
+    }
+    ports.split(',').any(|entry| {
+        let entry = entry.trim();
+        if let Some((start, end)) = split_port_range(entry) {
+            match (start.trim().parse::<u16>(), end.trim().parse::<u16>()) {
+                (Ok(start), Ok(end)) => start <= end && start <= target_port && target_port <= end,
+                _ => false,
+            }
+        } else {
+            entry.parse::<u16>().ok() == Some(target_port)
+        }
+    })
+}
+
 /// True when deleting this rule would cut the active SSH access path.
 pub fn is_ssh_rule(rule: &Rule, ssh_port: &str) -> bool {
     if !rule.allows() {
         return false;
     }
-    if rule.port().map(|p| p.to_string()).as_deref() == Some(ssh_port.trim()) {
+    let Ok(ssh_port_number) = ssh_port.trim().parse::<u16>() else {
+        return false;
+    };
+    if port_spec_covers_port(&rule.to, ssh_port_number) {
         return true;
     }
     // firewalld's `ssh` service is port 22 unless overridden elsewhere.
-    ssh_port.trim() == "22" && rule.to.trim().to_ascii_lowercase().starts_with("ssh")
+    ssh_port_number == 22 && rule_service_name(rule).as_deref() == Some("ssh")
 }
 
 /// Guard a deletion. Specific non-SSH port rules may be deleted; the SSH allow
@@ -906,11 +933,102 @@ pub fn add_service(ctx: &mut Ctx, service: &str) -> Result<()> {
     result
 }
 
+fn rule_removed_for_service(rule: &Rule, service: &str) -> bool {
+    if rule_service_name(rule)
+        .map(|name| name.eq_ignore_ascii_case(service))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    lookup_service(service)
+        .map(|svc| rule_matches_service(rule, svc))
+        .unwrap_or(false)
+}
+
+fn service_covers_ssh(service: &str, ssh_port: u16) -> bool {
+    service.eq_ignore_ascii_case("ssh")
+        || lookup_service(service)
+            .map(|svc| {
+                svc.ufw_ports
+                    .iter()
+                    .any(|spec| port_spec_covers_port(spec, ssh_port))
+            })
+            .unwrap_or(false)
+}
+
+/// Refuse service removals that would remove the active SSH client's last
+/// usable allow rule. A blanket rule or one specifically allowing the client
+/// and not removed by this batch is sufficient to keep the session reachable.
+fn guard_service_removals(
+    remove: &[&str],
+    ssh_port: &str,
+    ssh_active: bool,
+    client_ip: Option<&str>,
+    current_rules: &[Rule],
+) -> Result<()> {
+    if !ssh_active {
+        return Ok(());
+    }
+    let Ok(ssh_port_number) = ssh_port.trim().parse::<u16>() else {
+        return Err(anyhow!(
+            "refusing to remove firewall services during an active SSH session: invalid SSH port '{}'",
+            ssh_port
+        ));
+    };
+    let dangerous: Vec<&str> = remove
+        .iter()
+        .copied()
+        .filter(|service| service_covers_ssh(service, ssh_port_number))
+        .collect();
+    if dangerous.is_empty() {
+        return Ok(());
+    }
+    let ssh_remains_allowed = current_rules.iter().any(|rule| {
+        if !is_ssh_rule(rule, ssh_port)
+            || remove
+                .iter()
+                .any(|service| rule_removed_for_service(rule, service))
+        {
+            return false;
+        }
+        is_blanket(&rule.from)
+            || client_ip
+                .map(|client| normalise_ip(&rule.from) == normalise_ip(client))
+                .unwrap_or(false)
+    });
+    if ssh_remains_allowed {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "refusing to remove firewall service(s) {} during an active SSH session: SSH port {} would lose its allow rule",
+        dangerous.join(", "),
+        ssh_port_number
+    ))
+}
+
 pub fn remove_service(ctx: &mut Ctx, service: &str) -> Result<()> {
     let service = service.trim();
     if !is_valid_service_name(service) {
         return Err(anyhow!("invalid firewall service name '{}'", service));
     }
+    let ssh_active = crate::sys::current_ssh_client_raw().is_some();
+    let client_ip = if ssh_active {
+        crate::sys::current_ssh_client_ip()
+    } else {
+        None
+    };
+    let current_rules = if ssh_active {
+        collect_snapshot().rules
+    } else {
+        Vec::new()
+    };
+    guard_service_removals(
+        &[service],
+        &ctx.ssh_port_effective,
+        ssh_active,
+        client_ip.as_deref(),
+        &current_rules,
+    )?;
     let backend = backend();
     let result: Result<()> = match backend {
         "firewalld" => ctx
@@ -1124,6 +1242,19 @@ pub fn apply_services_batch(
     if add.is_empty() && remove.is_empty() {
         return Ok(());
     }
+    let ssh_active = crate::sys::current_ssh_client_raw().is_some();
+    let client_ip = if ssh_active {
+        crate::sys::current_ssh_client_ip()
+    } else {
+        None
+    };
+    guard_service_removals(
+        &remove,
+        &ctx.ssh_port_effective,
+        ssh_active,
+        client_ip.as_deref(),
+        current_rules,
+    )?;
     let backend = backend();
     let result: Result<()> = match backend {
         "firewalld" => apply_firewalld_services(ctx, &add, &remove, current_rules),
@@ -2073,6 +2204,70 @@ public (active)
         let rows = parse_numbered(STATUS);
         let err = guard_delete(&rows[0], "22", None).unwrap_err().to_string();
         assert!(err.contains("SSH allow rule"), "{err}");
+    }
+
+    #[test]
+    fn ssh_rules_match_port_ranges_and_lists() {
+        let rule = |to: &str| Rule {
+            num: 1,
+            to: to.into(),
+            action: "ALLOW IN".into(),
+            from: "Anywhere".into(),
+            kind: RuleKind::Ufw,
+        };
+        assert!(is_ssh_rule(&rule("20:30/tcp"), "22"));
+        assert!(is_ssh_rule(&rule("20-30/tcp"), "22"));
+        assert!(is_ssh_rule(&rule("80,22,443/tcp"), "22"));
+        assert!(!is_ssh_rule(&rule("80:90/tcp"), "22"));
+        assert!(!is_ssh_rule(&rule("20:30/udp"), "22"));
+        assert!(port_spec_covers_port("20:30/tcp", 22));
+        assert!(port_spec_covers_port("20-30/tcp", 22));
+        assert!(!port_spec_covers_port("80:90/tcp", 22));
+    }
+
+    #[test]
+    fn active_ssh_service_removal_requires_a_remaining_allow() {
+        let covering = Rule {
+            num: 1,
+            to: "20:30/tcp".into(),
+            action: "ALLOW IN".into(),
+            from: "Anywhere".into(),
+            kind: RuleKind::Ufw,
+        };
+        let err = guard_service_removals(
+            &["ssh"],
+            "22",
+            true,
+            Some("203.0.113.10"),
+            std::slice::from_ref(&covering),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("active SSH session"), "{err}");
+        assert!(guard_service_removals(
+            &["ssh"],
+            "22",
+            false,
+            None,
+            std::slice::from_ref(&covering),
+        )
+        .is_ok());
+
+        let client_allow = Rule {
+            num: 2,
+            to: "22/tcp".into(),
+            action: "ALLOW IN".into(),
+            from: "203.0.113.10".into(),
+            kind: RuleKind::Ufw,
+        };
+        assert!(guard_service_removals(
+            &["ssh"],
+            "22",
+            true,
+            Some("203.0.113.10"),
+            &[covering, client_allow],
+        )
+        .is_ok());
     }
 
     #[test]

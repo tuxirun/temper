@@ -196,11 +196,15 @@ fn install_generator(ctx: &mut Ctx) -> bool {
     pm_install(ctx, &[pkg.to_string()]).is_ok() && generator_present()
 }
 
-fn write_generator_config(ctx: &mut Ctx, algo: &str) {
-    let content = format!(
+fn generator_config(size: &str, algo: &str, priority: &str) -> String {
+    format!(
         "# Managed by temper - zram-generator configuration\n[zram0]\nzram-size = {}\ncompression-algorithm = {}\nswap-priority = {}\n",
-        ctx.settings.zram_size, algo, ctx.settings.zram_priority
-    );
+        size, algo, priority
+    )
+}
+
+fn write_generator_config(ctx: &mut Ctx, algo: &str) {
+    let content = generator_config(&ctx.settings.zram_size, algo, &ctx.settings.zram_priority);
     ctx.write_config_file("/etc/systemd/zram-generator.conf", 0o644, &content);
 }
 
@@ -348,6 +352,17 @@ fn setup_zram_tools(ctx: &mut Ctx, algo: &str) -> Result<()> {
     Ok(())
 }
 
+const NATIVE_MODULES_CONFIG: &str = "# Managed by temper - load zram module at boot\nzram\n";
+
+const NATIVE_UNIT: &str = "# Managed by temper - native zram0 swap service\n[Unit]\nDescription=temper ZRAM swap setup\nAfter=local-fs.target\nBefore=swap.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/sbin/temper-zram-setup\n\n[Install]\nWantedBy=multi-user.target\n";
+
+fn native_setup_script(algo: &str, size_bytes: u64, prio: &str) -> String {
+    format!(
+        "#!/bin/sh\n# Managed by temper - native zram0 setup (zram-generator/zram-tools unavailable)\nset -eu\nZRAM_DEV=\"/dev/zram0\"\nif swapon --show=NAME --noheadings 2>/dev/null | grep -Fxq \"$ZRAM_DEV\"; then\n  exit 0\nfi\nmodprobe zram\nif [ -e /sys/block/zram0/reset ]; then\n  echo 1 > /sys/block/zram0/reset 2>/dev/null || true\nfi\nif [ -e /sys/block/zram0/comp_algorithm ]; then\n  echo \"{}\" > /sys/block/zram0/comp_algorithm 2>/dev/null || true\nfi\necho \"{}\" > /sys/block/zram0/disksize\nmkswap \"$ZRAM_DEV\" >/dev/null\nswapon -p \"{}\" \"$ZRAM_DEV\"\n",
+        algo, size_bytes, prio
+    )
+}
+
 fn setup_native_unit(ctx: &mut Ctx, algo: &str) -> Result<()> {
     let ram_mb = ram_total_mb();
     let size_mb = zram_size_mb(&ctx.settings.zram_size, ram_mb);
@@ -356,15 +371,15 @@ fn setup_native_unit(ctx: &mut Ctx, algo: &str) -> Result<()> {
     ctx.write_config_file(
         "/etc/modules-load.d/temper-zram.conf",
         0o644,
-        "# Managed by temper - load zram module at boot\nzram\n",
+        NATIVE_MODULES_CONFIG,
     );
-    let script = format!(
-        "#!/bin/sh\n# Managed by temper - native zram0 setup (zram-generator/zram-tools unavailable)\nset -eu\nZRAM_DEV=\"/dev/zram0\"\nif swapon --show=NAME --noheadings 2>/dev/null | grep -Fxq \"$ZRAM_DEV\"; then\n  exit 0\nfi\nmodprobe zram\nif [ -e /sys/block/zram0/reset ]; then\n  echo 1 > /sys/block/zram0/reset 2>/dev/null || true\nfi\nif [ -e /sys/block/zram0/comp_algorithm ]; then\n  echo \"{}\" > /sys/block/zram0/comp_algorithm 2>/dev/null || true\nfi\necho \"{}\" > /sys/block/zram0/disksize\nmkswap \"$ZRAM_DEV\" >/dev/null\nswapon -p \"{}\" \"$ZRAM_DEV\"\n",
-        algo, size_bytes, prio
-    );
+    let script = native_setup_script(algo, size_bytes, &prio);
     ctx.write_config_file("/usr/local/sbin/temper-zram-setup", 0o755, &script);
-    let unit = "# Managed by temper - native zram0 swap service\n[Unit]\nDescription=temper ZRAM swap setup\nAfter=local-fs.target\nBefore=swap.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/sbin/temper-zram-setup\n\n[Install]\nWantedBy=multi-user.target\n";
-    ctx.write_config_file("/etc/systemd/system/temper-zram.service", 0o644, unit);
+    ctx.write_config_file(
+        "/etc/systemd/system/temper-zram.service",
+        0o644,
+        NATIVE_UNIT,
+    );
     if !ctx.is_systemd() {
         ctx.log
             .warn("systemd is not running; native zram unit written but not started");
@@ -504,20 +519,42 @@ fn active_zram_swap_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn remove_managed_zram_configs(ctx: &mut Ctx) {
-    for path in [
-        "/etc/systemd/zram-generator.conf",
-        "/etc/default/zramswap",
-        "/etc/modules-load.d/temper-zram.conf",
-        "/usr/local/sbin/temper-zram-setup",
-        "/etc/systemd/system/temper-zram.service",
-    ] {
+const ZRAM_CONFIG_PATHS: [&str; 5] = [
+    "/etc/systemd/zram-generator.conf",
+    "/etc/default/zramswap",
+    "/etc/modules-load.d/temper-zram.conf",
+    "/usr/local/sbin/temper-zram-setup",
+    "/etc/systemd/system/temper-zram.service",
+];
+
+fn temper_managed_zram_text(text: &str) -> bool {
+    text.contains("# Managed by temper")
+}
+
+fn for_each_existing_zram_config<P, F>(paths: &[P], mut action: F)
+where
+    P: AsRef<Path>,
+    F: FnMut(&Path, bool),
+{
+    for path in paths {
+        let path = path.as_ref();
         if let Ok(text) = fs::read_to_string(path) {
-            if text.contains("Managed by temper") {
-                ctx.remove_file(path);
-            }
+            action(path, temper_managed_zram_text(&text));
         }
     }
+}
+
+fn remove_managed_zram_configs(ctx: &mut Ctx) {
+    for_each_existing_zram_config(&ZRAM_CONFIG_PATHS, |path, managed| {
+        if managed {
+            ctx.remove_file(&path.to_string_lossy());
+        } else {
+            ctx.log.info(&format!(
+                "Leaving unmanaged ZRAM config {} intact",
+                path.display()
+            ));
+        }
+    });
 }
 
 /// Safely turn ZRAM off: flip off active `/dev/zram*` swap devices,
@@ -827,8 +864,28 @@ pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
         && swap_path != "/"
         && is_truthy(&ctx.settings.swapfile)
         && fstab_swap_entry_managed(&fstab, &swap_path, &ctx.settings.swapfile_priority);
+    let zram_manifested = manifest
+        .as_ref()
+        .map(|m| {
+            ZRAM_CONFIG_PATHS
+                .iter()
+                .any(|path| m.created.iter().any(|created| created.as_str() == *path))
+        })
+        .unwrap_or(false);
+    let zram_marker_managed = ZRAM_CONFIG_PATHS.iter().any(|path| {
+        fs::read_to_string(path)
+            .map(|text| temper_managed_zram_text(&text))
+            .unwrap_or(false)
+    });
+    let zram_managed = zram_manifested || zram_marker_managed;
+    let zram_present = crate::sys::is_zram_active() || crate::sys::zram_device_exists();
 
-    if crate::sys::is_zram_active() || crate::sys::zram_device_exists() {
+    if zram_present && !zram_managed {
+        ctx.log.warn(
+            "Active/pre-existing ZRAM has no temper manifest or managed header; leaving it intact",
+        );
+    }
+    if zram_present && zram_managed {
         if ctx.is_systemd() {
             for unit in [
                 "dev-zram0.swap",
@@ -858,16 +915,8 @@ pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
     }
 
     crate::uninstall::apply_manifest_revert(ctx, "memory");
-    for path in [
-        "/etc/systemd/zram-generator.conf",
-        "/etc/default/zramswap",
-        "/etc/modules-load.d/temper-zram.conf",
-        "/usr/local/sbin/temper-zram-setup",
-        "/etc/systemd/system/temper-zram.service",
-    ] {
-        crate::uninstall::purge_unmanifested(ctx, "memory", path);
-    }
-    if ctx.is_systemd() {
+    remove_managed_zram_configs(ctx);
+    if zram_managed && ctx.is_systemd() {
         if systemd_unit_present("zramswap.service") {
             let _ = ctx.run_cmd(
                 "Disable zramswap.service",
@@ -945,6 +994,18 @@ mod tests {
     }
 
     #[test]
+    fn all_zram_config_writers_include_managed_marker() {
+        let generator = generator_config("min(ram / 2, 4096)", "zstd", "100");
+        assert!(temper_managed_zram_text(&generator), "{generator}");
+        let tools = zram_tools_config("zstd", "ram / 2", 4096, "100");
+        assert!(temper_managed_zram_text(&tools), "{tools}");
+        assert!(temper_managed_zram_text(NATIVE_MODULES_CONFIG));
+        let script = native_setup_script("zstd", 1024 * 1024, "100");
+        assert!(temper_managed_zram_text(&script), "{script}");
+        assert!(temper_managed_zram_text(NATIVE_UNIT));
+    }
+
+    #[test]
     fn zram_algorithm_fallback_order() {
         let avail = vec!["lzo".to_string(), "lzo-rle".to_string()];
         assert_eq!(
@@ -969,6 +1030,33 @@ mod tests {
             vec!["/dev/zram0", "/dev/zram1", "/dev/zram2"]
         );
         assert!(parse_zram_swap_devices("/swapfile\n").is_empty());
+    }
+
+    #[test]
+    fn unmanaged_zram_configs_survive_managed_cleanup() {
+        let root =
+            std::env::temp_dir().join(format!("temper-memory-zram-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let managed = root.join("managed.conf");
+        let unmanaged = root.join("unmanaged.conf");
+        fs::write(&managed, "# Managed by temper - test\n[zram0]\n").unwrap();
+        fs::write(&unmanaged, "# Administrator-owned ZRAM\n[zram0]\n").unwrap();
+        let paths = [managed.clone(), unmanaged.clone()];
+
+        for_each_existing_zram_config(&paths, |path, is_managed| {
+            if is_managed {
+                fs::remove_file(path).unwrap();
+            }
+        });
+
+        assert!(!managed.exists());
+        assert!(unmanaged.exists());
+        assert_eq!(
+            fs::read_to_string(&unmanaged).unwrap(),
+            "# Administrator-owned ZRAM\n[zram0]\n"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

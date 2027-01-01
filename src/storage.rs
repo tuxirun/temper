@@ -535,25 +535,77 @@ pub fn append_fstab_line(existing: &str, line: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn normalize_mount(target: &str) -> String {
-    let mut t = target.trim().to_string();
-    while t.len() > 1 && t.ends_with('/') {
-        t.pop();
+fn normalize_mount_target_lexical(path: &str) -> String {
+    let path = path.trim();
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().map(|last| *last != "..").unwrap_or(false) {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push(part);
+                }
+            }
+            _ => parts.push(part),
+        }
     }
-    t
+    if absolute {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Normalize mount input lexically, then resolve symlinks when the target
+/// exists. This keeps traversal forms such as `/mnt/../etc` on the protected
+/// path checks instead of passing them through to `umount` verbatim.
+pub fn normalize_mount_target(path: &str) -> String {
+    let mut normalized = normalize_mount_target_lexical(path);
+    if Path::new(&normalized).exists() {
+        if let Ok(canonical) = fs::canonicalize(&normalized) {
+            normalized = canonical.to_string_lossy().into_owned();
+        }
+    }
+    normalized
+}
+
+fn protected_mount_name(target: &str) -> bool {
+    matches!(
+        target,
+        "/" | "/boot"
+            | "/boot/efi"
+            | "/etc"
+            | "/usr"
+            | "/var"
+            | "/proc"
+            | "/sys"
+            | "/dev"
+            | "/run"
+            | "/home"
+            | "/root"
+            | "/bin"
+            | "/sbin"
+            | "/lib"
+            | "/lib64"
+            // Canonical targets of the usual merged-/usr symlinks.
+            | "/usr/bin"
+            | "/usr/sbin"
+            | "/usr/lib"
+            | "/usr/lib64"
+    )
 }
 
 /// Critical mount points that must never be unmounted.
 pub fn is_protected_mount(target: &str) -> bool {
-    let t = normalize_mount(target);
-    matches!(
-        t.as_str(),
-        "/" | "/boot" | "/boot/efi" | "/usr" | "/var" | "/proc" | "/sys" | "/dev" | "/run"
-    )
+    protected_mount_name(&normalize_mount_target_lexical(target))
+        || protected_mount_name(&normalize_mount_target(target))
 }
 
 fn valid_mount_point(target: &str) -> Result<String, String> {
-    let t = normalize_mount(target);
+    let t = normalize_mount_target_lexical(target);
     if t.is_empty() || !t.starts_with('/') || t.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(format!("invalid mount point '{}'", target));
@@ -595,6 +647,7 @@ pub fn umount_target(ctx: &mut Ctx, target: &str) -> Result<String> {
         audit::append("storage", "umount", &target, false, &msg);
         return Err(anyhow!(msg));
     }
+    let target = normalize_mount_target(&target);
     let result = ctx.run_cmd(&format!("Unmount {}", target), &["umount", target.as_str()]);
     audit_storage("umount", &target, &result, ctx.dry_run);
     result.map(|_| {
@@ -994,21 +1047,37 @@ malformed
             "/",
             "/boot",
             "/boot/efi",
+            "/etc",
             "/usr",
             "/var",
             "/proc",
             "/sys",
             "/dev",
             "/run",
+            "/home",
+            "/root",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
             "/boot/",
+            "/etc/",
+            "/mnt/../etc",
+            "/var/log/..",
         ] {
             assert!(is_protected_mount(target), "{} should be protected", target);
         }
+        assert_eq!(normalize_mount_target("/mnt/../etc"), "/etc");
+        assert_eq!(normalize_mount_target("/etc/"), "/etc");
         assert!(!is_protected_mount("/data"));
         assert!(!is_protected_mount("/mnt/backup"));
+        assert!(!is_protected_mount("/mnt/data"));
         let mut ctx = Ctx::new(crate::config::Settings::default(), false, true, false);
         assert!(umount_target(&mut ctx, "/").is_err());
         assert!(umount_target(&mut ctx, "/boot/efi").is_err());
+        assert!(umount_target(&mut ctx, "/etc").is_err());
+        assert!(umount_target(&mut ctx, "/mnt/../etc").is_err());
+        assert!(umount_target(&mut ctx, "/etc/").is_err());
         assert!(umount_target(&mut ctx, "/mnt/data").is_ok());
         assert!(mount_target(&mut ctx, "/mnt/data").is_ok());
         assert!(add_fstab_entry(&mut ctx, "UUID=123 /data ext4 defaults 0").is_err());

@@ -237,6 +237,31 @@ const EXCLUDED_FROM_STATE: &[&str] = &[
     "state_file",
 ];
 
+/// Remove URL userinfo before persisting proxy settings. Credentialed values
+/// without a parseable scheme/authority are dropped rather than risking a leak.
+pub fn sanitize_proxy_url_for_toml(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return if url.contains('@') {
+            String::new()
+        } else {
+            url.to_string()
+        };
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, suffix) = rest.split_at(authority_end);
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return url.to_string();
+    };
+    if scheme.trim().is_empty()
+        || host.trim().is_empty()
+        || scheme.chars().any(char::is_whitespace)
+        || host.chars().any(char::is_whitespace)
+    {
+        return String::new();
+    }
+    format!("{}://{}{}", scheme, host, suffix)
+}
+
 impl Settings {
     pub fn get(&self, field: &str) -> &str {
         self.get_by_key(field).unwrap_or("")
@@ -253,7 +278,12 @@ impl Settings {
             if EXCLUDED_FROM_STATE.contains(&field) {
                 continue;
             }
-            map.insert(field.to_string(), toml::Value::String(value.to_string()));
+            let value = if field == "proxy_url" {
+                sanitize_proxy_url_for_toml(value)
+            } else {
+                value.to_string()
+            };
+            map.insert(field.to_string(), toml::Value::String(value));
         }
         toml::to_string_pretty(&map).unwrap_or_default()
     }
@@ -800,15 +830,29 @@ mod tests {
         let s = Settings {
             admin_password: "hunter2".into(),
             ssh_pubkey: "ssh-ed25519 AAAA test".into(),
-            proxy_url: "http://1.2.3.4:8080".into(),
+            proxy_url: "http://user:password@1.2.3.4:8080/proxy".into(),
             proxy_enabled: "0".into(),
             ..Default::default()
         };
         let out = s.to_state_toml();
         assert!(!out.contains("hunter2"));
         assert!(!out.contains("ssh-ed25519"));
-        assert!(out.contains("proxy_url"));
+        assert!(!out.contains("user:password@"));
+        assert!(!out.contains("user:password"));
+        assert!(out.contains("proxy_url = \"http://1.2.3.4:8080/proxy\""));
         assert!(out.contains("proxy_enabled"));
+
+        let plain = Settings {
+            proxy_url: "http://127.0.0.1:8080".into(),
+            ..Default::default()
+        };
+        assert!(plain
+            .to_state_toml()
+            .contains("proxy_url = \"http://127.0.0.1:8080\""));
+        assert_eq!(
+            sanitize_proxy_url_for_toml("user:password@1.2.3.4:8080"),
+            ""
+        );
     }
 
     #[test]
@@ -823,7 +867,8 @@ mod tests {
         let mut t = Settings::default();
         let n = t.load_toml(&text).unwrap();
         assert!(n > 100);
-        assert_eq!(t.proxy_url, s.proxy_url);
+        assert_eq!(t.proxy_url, "socks5://1.2.3.4:1080");
+        assert!(!text.contains("u:p@"));
         assert_eq!(t.proxy_enabled, "0");
         assert_eq!(t.ssh_port, "2222");
     }

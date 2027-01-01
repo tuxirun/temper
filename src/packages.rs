@@ -94,9 +94,28 @@ pub const CRITICAL_PACKAGES: &[&str] = &[
     "bash",
     "apt",
     "dnf",
+    "dnf5",
     "rpm",
     "dpkg",
     "kernel",
+    "linux-image",
+    "grub2",
+    "shim",
+    "dracut",
+    "initramfs-tools",
+];
+
+/// Kernel, boot and core runtime families protected across Debian and RHEL.
+const CRITICAL_PACKAGE_PREFIXES: &[&str] = &[
+    "kernel-",
+    "linux-image-",
+    "grub2-",
+    "grub-",
+    "shim-",
+    "dracut-",
+    "initramfs-tools-",
+    "systemd-",
+    "glibc-",
 ];
 
 pub fn critical_package_removal_allowed(name: &str) -> bool {
@@ -106,10 +125,10 @@ pub fn critical_package_removal_allowed(name: &str) -> bool {
         .next()
         .unwrap_or("")
         .trim();
-    if CRITICAL_PACKAGES.contains(&base) {
-        return false;
-    }
-    !base.starts_with("linux-image")
+    !CRITICAL_PACKAGES.contains(&base)
+        && !CRITICAL_PACKAGE_PREFIXES
+            .iter()
+            .any(|prefix| base.starts_with(prefix))
 }
 
 /// Parse `apt list --upgradable` output.
@@ -1689,16 +1708,36 @@ oldbash.x86_64   4.4-1.el9   baseos
             "bash",
             "apt",
             "dnf",
+            "dnf5",
             "rpm",
             "dpkg",
             "kernel",
+            "kernel-core",
+            "kernel-modules",
+            "kernel-modules-core",
+            "kernel-modules-extra",
+            "kernel-uki-virt",
+            "kernel-6.12.0",
+            "linux-image-6.8.0-generic",
             "linux-image-6.6.1-generic",
             "linux-image-amd64",
+            "grub2",
+            "grub2-common",
+            "grub-pc",
+            "shim",
+            "shim-signed",
+            "dracut",
+            "dracut-core",
+            "initramfs-tools",
+            "initramfs-tools-core",
         ] {
             assert!(!critical_package_removal_allowed(name), "{}", name);
         }
         assert!(critical_package_removal_allowed("nginx"));
         assert!(critical_package_removal_allowed("htop"));
+        assert!(critical_package_removal_allowed("curl"));
+        assert!(critical_package_removal_allowed("shimmy"));
+        assert!(critical_package_removal_allowed("grubby"));
         // Backend refuses before touching the package manager, even in dry-run.
         let mut ctx = Ctx::new(crate::config::Settings::default(), false, true, false);
         assert!(remove_pkg(&mut ctx, "openssh-server").is_err());
