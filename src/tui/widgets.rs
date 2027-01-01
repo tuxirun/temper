@@ -1501,6 +1501,7 @@ pub fn render_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
         Overlay::SshGuard(modal) => render_ssh_guard(frame, area, app, modal),
         Overlay::Packages(modal) => render_packages(frame, area, app, modal),
         Overlay::Checklist(modal) => render_checklist(frame, area, app, modal),
+        Overlay::FirewallServices(modal) => render_firewall_services(frame, area, app, modal),
         Overlay::Commands(modal) => render_commands(frame, area, app, modal),
         Overlay::Picker(modal) => render_picker(frame, area, app, modal),
         Overlay::ServiceWizard(modal) => render_service_wizard(frame, area, app, modal),
@@ -2290,6 +2291,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  k               Packages checklist (TEMPER_PACKAGES)",
         "  t               Proxy Targets checklist (when on the proxy module)",
         "  a / n           Select all / no modules",
+        "  D               Select only out-of-sync modules for apply (when drift is detected)",
         "  F               Select only failed modules for retry (when a module failed)",
         "",
         "SETUP — SETTINGS TREE",
@@ -2342,7 +2344,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &mut App, modal: &crate::tui:
         "  Logs: ↑↓ source, Tab/→ viewer, s/f severity, / search, L live follow, Esc back",
         "  Interfaces: ←/→ Interfaces|Routes|ARP; s up/down, a add IP, d del IP, r refresh",
         "  Routes: a add, x delete (default route guarded over SSH) | ARP: f flush stale, r refresh",
-        "  Firewall: a add rule, d delete, b ban, u unban, t enable/disable, D default policy (deny|reject), p presets, s ping, g guard, r refresh",
+        "  Firewall: a add rule/service, d delete, b ban, u unban, t enable/disable, D default policy (deny|reject), p presets, s services quick-picker, P ping, g guard, r refresh",
         "  Ports: ←/→ Listening|Connections, a allow, x block/remove, k kill (guarded)",
 
         "  Import/Export: ↑↓ select, Enter run, Tab preview, n name, 1/2/3 format, t secrets, c copy, w save, p import",
@@ -3003,6 +3005,167 @@ fn render_checklist(
         )))
         .style(theme::panel()),
         hint,
+    );
+}
+
+fn firewall_services_backend_label(backend: &str) -> &'static str {
+    let backend = backend.trim().to_ascii_lowercase();
+    if backend == "firewalld" || backend.contains("firewalld") {
+        "firewalld native service"
+    } else if backend == "ufw" || backend.contains("ufw") {
+        "ufw port rules"
+    } else {
+        "port rules"
+    }
+}
+
+fn render_firewall_services(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    modal: &crate::tui::app::FirewallServicesModal,
+) {
+    let services = crate::firewall::SERVICES;
+    let width = area
+        .width
+        .saturating_sub(8)
+        .clamp(area.width.min(66), area.width.min(104));
+    let height = (services.len() as u16 + 8)
+        .min(area.height.saturating_sub(4))
+        .max(10);
+    let modal_rect = centered_rect(area, width.min(area.width), height.min(area.height));
+    let inner = draw_modal_block(frame, modal_rect, "Firewall Services", app);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let visible = inner.height.saturating_sub(4).max(1) as usize;
+    let list_h = visible.min(inner.height.saturating_sub(4) as usize) as u16;
+    let list_rect = Rect::new(inner.x, inner.y, inner.width, list_h);
+    let (content_rect, track) = split_scrollbar(list_rect, services.len(), list_h as usize);
+    let inner_w = content_rect.width.max(1) as usize;
+    let max_scroll = services.len().saturating_sub(visible);
+    app.scroll_max.insert(ScrollArea::Modal, max_scroll);
+    app.scroll_max.insert(ScrollArea::ChecklistList, max_scroll);
+    let offset = if modal.cursor >= visible {
+        modal.cursor + 1 - visible
+    } else {
+        0
+    }
+    .min(max_scroll);
+    let g = app.glyphs;
+    let backend_label = firewall_services_backend_label(&modal.backend);
+    let name_w = 10usize;
+    let ports_w = 14usize;
+    let backend_w = display_width(backend_label);
+    let fixed = 3 + 1 + name_w + 1 + ports_w + 1 + backend_w + 1;
+    let label_w = inner_w.saturating_sub(fixed).max(8);
+    let mut lines: Vec<Line> = Vec::new();
+    for (idx, svc) in services.iter().enumerate().skip(offset).take(visible) {
+        let focused = idx == modal.cursor;
+        let active = modal.active.contains(svc.name);
+        let desired = modal.desired.contains(svc.name);
+        let mark = if desired {
+            g.box_checked()
+        } else {
+            g.box_unchecked()
+        };
+        let text = format!(
+            "{} {} {} {} {}",
+            mark,
+            pad_to_width(&truncate_width(svc.name, name_w), name_w),
+            pad_to_width(&truncate_width(svc.label, label_w), label_w),
+            pad_to_width(&truncate_width(svc.ports_desc, ports_w), ports_w),
+            backend_label,
+        );
+        let text = truncate_width(&text, inner_w);
+        let style = if focused {
+            theme::selected()
+        } else if desired != active {
+            theme::warn()
+        } else if desired {
+            theme::ok()
+        } else {
+            theme::base()
+        };
+        lines.push(Line::from(Span::styled(text, style)));
+    }
+    for i in 0..lines.len() {
+        if i < list_h as usize {
+            app.hitmap.add(
+                Rect::new(content_rect.x, inner.y + i as u16, content_rect.width, 1),
+                HitAction::ChecklistRow(offset + i),
+            );
+        }
+    }
+    app.hitmap
+        .add_scroll(content_rect, ScrollArea::ChecklistList);
+    frame.render_widget(
+        Paragraph::new(on_panel_lines(lines)).style(theme::panel()),
+        content_rect,
+    );
+    if let Some(track) = track {
+        draw_panel_scrollbar(
+            frame,
+            track,
+            app.glyphs,
+            offset,
+            services.len(),
+            content_rect.height as usize,
+        );
+    }
+    if let Some(svc) = services.get(modal.cursor) {
+        let active = modal.active.contains(svc.name);
+        let desired = modal.desired.contains(svc.name);
+        let state = if active && desired {
+            "active"
+        } else if !active && desired {
+            "pending add"
+        } else if active && !desired {
+            "pending remove"
+        } else {
+            "inactive"
+        };
+        let desc = format!(
+            "{} — {} · {} · {} · {}",
+            svc.name, svc.label, svc.ports_desc, backend_label, state
+        );
+        let desc_y = inner.y + inner.height.saturating_sub(3);
+        let desc_w = inner.width.saturating_sub(1) as usize;
+        frame.render_widget(
+            Paragraph::new(on_panel_line(Line::from(Span::styled(
+                truncate_width(&desc, desc_w),
+                theme::bold(),
+            ))))
+            .style(theme::panel()),
+            Rect::new(inner.x, desc_y, inner.width, 1),
+        );
+    }
+    let hint = "[Space] Toggle    [Enter] Apply    [Esc] Cancel";
+    let hint_idx = inner.height.saturating_sub(1) as usize;
+    register_hint_buttons(
+        app,
+        inner,
+        hint_idx,
+        hint,
+        &[
+            ("[Space] Toggle", "Space"),
+            ("[Enter] Apply", "Enter"),
+            ("[Esc] Cancel", "Esc"),
+        ],
+    );
+    let hint_rect = Rect::new(
+        inner.x,
+        inner.y + inner.height.saturating_sub(1),
+        inner.width,
+        1,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            hint,
+            theme::on_panel(theme::dim()),
+        )))
+        .style(theme::panel()),
+        hint_rect,
     );
 }
 

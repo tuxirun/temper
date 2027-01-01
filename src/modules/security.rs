@@ -18,8 +18,12 @@ pub fn firewall_parse_ports(raw: &str) -> Result<Vec<String>> {
             continue;
         }
         if !valid_firewall_port(item) {
+            if crate::firewall::is_valid_service_name(item) {
+                out.push(item.to_string());
+                continue;
+            }
             return Err(anyhow::anyhow!(
-                "Invalid firewall port entry '{}' (expected e.g. 80/tcp, 443/udp, 8080, 9000:9010/tcp)",
+                "Invalid firewall port or service '{}' (expected e.g. 80/tcp, 443/udp, 8080, 9000:9010/tcp or http)",
                 item
             ));
         }
@@ -37,6 +41,31 @@ pub fn firewall_parse_ports(raw: &str) -> Result<Vec<String>> {
         out.push(item.to_string());
     }
     Ok(out)
+}
+
+/// Expand catalog service names to their UFW port specs; numeric ports and
+/// unknown service names pass through unchanged.
+fn firewall_ufw_entries(ports: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in ports {
+        if valid_firewall_port(p) {
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
+            continue;
+        }
+        if let Some(svc) = crate::firewall::lookup_service(p) {
+            for &entry in svc.ufw_ports {
+                let entry = entry.to_string();
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+            }
+        } else if !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
 }
 
 fn summary_state(v: &str) -> &'static str {
@@ -99,17 +128,18 @@ fn firewall_configure_ufw(ctx: &mut Ctx, ports: &[String], incoming: &str) -> Re
         &format!("Allow SSH port {} in UFW", ssh_allow),
         &["ufw", "allow", &ssh_allow],
     )?;
-    for p in ports {
+    let entries = firewall_ufw_entries(ports);
+    for p in &entries {
         ctx.run_cmd(&format!("Allow {} in UFW", p), &["ufw", "allow", p])?;
     }
     ctx.run_cmd("Enable UFW firewall", &["ufw", "--force", "enable"])?;
     ctx.log.ok(&format!(
         "UFW enabled (SSH {}/tcp allowed; extra ports: {})",
         ctx.ssh_port_effective,
-        if ports.is_empty() {
+        if entries.is_empty() {
             "none".to_string()
         } else {
-            ports.join(" ")
+            entries.join(" ")
         }
     ));
     Ok(())
@@ -186,20 +216,33 @@ fn firewall_configure_firewalld(ctx: &mut Ctx, ports: &[String]) -> Result<()> {
         ],
     )?;
     for p in ports {
-        let normalized = normalize_firewalld_port(p);
-        ctx.run_cmd(
-            &format!("Allow {} in firewalld", normalized),
-            &[
-                "firewall-cmd",
-                "--permanent",
-                &format!("--zone={}", zone),
-                &format!("--add-port={}", normalized),
-            ],
-        )?;
+        if valid_firewall_port(p) {
+            let normalized = normalize_firewalld_port(p);
+            ctx.run_cmd(
+                &format!("Allow {} in firewalld", normalized),
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    &format!("--zone={}", zone),
+                    &format!("--add-port={}", normalized),
+                ],
+            )?;
+        } else {
+            let name = p.to_ascii_lowercase();
+            ctx.run_cmd(
+                &format!("Allow service {} in firewalld", name),
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    &format!("--zone={}", zone),
+                    &format!("--add-service={}", name),
+                ],
+            )?;
+        }
     }
     ctx.run_cmd("Reload firewalld", &["firewall-cmd", "--reload"])?;
     ctx.log.ok(&format!(
-        "firewalld enabled (zone {}; SSH {}/tcp allowed; extra ports: {})",
+        "firewalld enabled (zone {}; SSH {}/tcp allowed; extra ports/services: {})",
         zone,
         ctx.ssh_port_effective,
         if ports.is_empty() {
@@ -250,7 +293,7 @@ fn firewall_configure(ctx: &mut Ctx) -> Result<()> {
     let tool = if use_ufw { "ufw" } else { "firewalld" };
     if ctx.dry_run {
         ctx.log.info(&format!(
-            "[dry-run] would install/configure {}: default {} incoming, allow outgoing, allow SSH {}/tcp + extra ports ({}), then enable",
+            "[dry-run] would install/configure {}: default {} incoming, allow outgoing, allow SSH {}/tcp + extra ports/services ({}), then enable",
             tool,
             policy,
             ctx.ssh_port_effective,
@@ -1260,9 +1303,53 @@ mod tests {
             firewall_parse_ports("80/tcp, 443/udp 8080 9000:9010/tcp").unwrap(),
             vec!["80/tcp", "443/udp", "8080", "9000:9010/tcp"]
         );
+        assert_eq!(
+            firewall_parse_ports("http, https wireguard 8080/tcp").unwrap(),
+            vec!["http", "https", "wireguard", "8080/tcp"]
+        );
+        assert_eq!(
+            firewall_parse_ports("dns,9000:9010/udp").unwrap(),
+            vec!["dns", "9000:9010/udp"]
+        );
         assert!(firewall_parse_ports("80/icmp").is_err());
         assert!(firewall_parse_ports("9000:8000/tcp").is_err());
-        assert!(firewall_parse_ports("abc").is_err());
+        assert!(firewall_parse_ports("bad!service").is_err());
+        // Invalid ports/ranges must never be accepted as service names.
+        assert!(firewall_parse_ports("99999").is_err());
+        assert!(firewall_parse_ports("0").is_err());
+        assert!(firewall_parse_ports("9000-8000").is_err());
+    }
+
+    #[test]
+    fn firewall_ufw_entries_expand_catalog_services() {
+        let entries = firewall_ufw_entries(&[
+            "http".into(),
+            "dns".into(),
+            "8080/tcp".into(),
+            "custom-svc".into(),
+        ]);
+        assert_eq!(
+            entries,
+            vec!["80/tcp", "53/tcp", "53/udp", "8080/tcp", "custom-svc"]
+        );
+    }
+
+    #[test]
+    fn firewall_dry_run_lists_named_services() {
+        let settings = Settings {
+            firewall_ports: "http,wireguard,8080/tcp".into(),
+            firewall_disable_ping: "1".into(),
+            ..Default::default()
+        };
+        let mut ctx = Ctx::new(settings, false, true, false);
+        firewall_configure(&mut ctx).expect("dry-run firewall with services");
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run context has a log file"))
+                .unwrap_or_default();
+        assert!(log.contains("ports/services"), "{log}");
+        assert!(log.contains("http"), "{log}");
+        assert!(log.contains("wireguard"), "{log}");
+        assert!(log.contains("8080/tcp"), "{log}");
     }
 
     #[test]

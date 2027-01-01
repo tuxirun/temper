@@ -14,7 +14,7 @@ use crate::uninstall;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -925,6 +925,30 @@ impl ChecklistModal {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct FirewallServicesModal {
+    pub cursor: usize,
+    pub active: BTreeSet<String>,
+    pub desired: BTreeSet<String>,
+    pub backend: String,
+}
+
+impl FirewallServicesModal {
+    pub fn toggle(&mut self, service: &str) {
+        if !self.desired.remove(service) {
+            self.desired.insert(service.to_string());
+        }
+    }
+
+    pub fn added(&self) -> BTreeSet<String> {
+        self.desired.difference(&self.active).cloned().collect()
+    }
+
+    pub fn removed(&self) -> BTreeSet<String> {
+        self.active.difference(&self.desired).cloned().collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Section(Section),
@@ -1452,6 +1476,7 @@ pub enum Overlay {
     SshGuard(SshGuardModal),
     Packages(PackagesModal),
     Checklist(ChecklistModal),
+    FirewallServices(FirewallServicesModal),
     Commands(CommandModal),
     Picker(PickerModal),
     ServiceWizard(ServiceWizardModal),
@@ -2536,7 +2561,382 @@ pub enum ModuleState {
     #[default]
     None,
     Applied,
+    OutOfSync(Vec<String>),
     Failed(String),
+}
+
+fn rooted_path(root: &Path, path: &str) -> PathBuf {
+    root.join(path.trim_start_matches('/'))
+}
+
+fn read_root_trimmed(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|text| text.trim().to_string())
+}
+
+fn ssh_dropin_directive(text: &str, wanted: &str) -> Option<String> {
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let directive = parts.next().unwrap_or("");
+        let value = parts.next().unwrap_or("").trim();
+        if !value.is_empty() && directive.eq_ignore_ascii_case(wanted) {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+/// Fast, subprocess-free live-host drift detection for a configured module.
+/// Compares the configured settings against managed drop-ins, packages on
+/// PATH and `/proc`/`/sys` values. `root` lets tests point at a temp tree.
+pub(crate) fn detect_module_drift_in(
+    settings: &Settings,
+    module: &str,
+    root: &Path,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let on_host = root == Path::new("/");
+    match module {
+        "packages" => {
+            let selected = crate::pkglist::parse_selected(&settings.packages);
+            if on_host {
+                let missing: Vec<String> = crate::pkglist::all_items()
+                    .into_iter()
+                    .filter(|item| {
+                        selected.contains(item.name) && !crate::pkglist::item_installed(item)
+                    })
+                    .map(|item| item.name.to_string())
+                    .collect();
+                if !missing.is_empty() {
+                    let first: Vec<&str> = missing.iter().take(3).map(String::as_str).collect();
+                    reasons.push(format!(
+                        "{} selected package(s) not installed: {}",
+                        missing.len(),
+                        first.join(", ")
+                    ));
+                }
+            }
+            if is_truthy(&settings.bash_completion) {
+                let profile = rooted_path(root, "/etc/profile.d/99-temper-completion.sh");
+                let temper = rooted_path(root, "/usr/share/bash-completion/completions/temper");
+                let pkg = rooted_path(root, "/usr/share/bash-completion/bash_completion").exists()
+                    || rooted_path(root, "/etc/bash_completion").exists();
+                if !profile.exists() || !temper.exists() || !pkg {
+                    reasons.push("Bash completion not deployed".into());
+                }
+            }
+            if is_truthy(&settings.install_aliases) {
+                let configured = settings.aliases_file.trim();
+                let aliases = if configured.is_empty() {
+                    rooted_path(root, "/etc/profile.d/aliases.sh")
+                } else {
+                    rooted_path(root, configured)
+                };
+                if !aliases.exists() {
+                    reasons.push("Global aliases file missing".into());
+                }
+            }
+            if (is_truthy(&settings.install_lsd) || selected.contains("lsd"))
+                && is_truthy(&settings.lsd_custom_config)
+                && !rooted_path(root, "/etc/lsd/config.yaml").exists()
+            {
+                reasons.push("lsd config missing".into());
+            }
+        }
+        "system" => {
+            let hostname = settings.hostname.trim();
+            if !hostname.is_empty() {
+                let actual =
+                    read_root_trimmed(&rooted_path(root, "/etc/hostname")).unwrap_or_default();
+                if actual != hostname {
+                    reasons.push("Hostname differs on host".into());
+                }
+            }
+            let timezone = settings.timezone.trim();
+            if !timezone.is_empty() {
+                let mut differs = false;
+                if let Some(actual) = read_root_trimmed(&rooted_path(root, "/etc/timezone")) {
+                    if actual != timezone {
+                        differs = true;
+                    }
+                }
+                if let Ok(target) = fs::read_link(rooted_path(root, "/etc/localtime")) {
+                    let target = target.to_string_lossy();
+                    if !target.ends_with(&format!("/{}", timezone)) {
+                        differs = true;
+                    }
+                }
+                if differs {
+                    reasons.push("Timezone differs on host".into());
+                }
+            }
+            let dot = settings.dns_over_tls.trim();
+            let dns_needed = !settings.dns_servers.trim().is_empty()
+                || (!dot.is_empty() && !dot.eq_ignore_ascii_case("keep"));
+            if dns_needed {
+                let dropin = rooted_path(root, "/etc/systemd/resolved.conf.d/99-temper-dns.conf");
+                if !dropin.exists() {
+                    let servers: Vec<&str> = settings
+                        .dns_servers
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let resolv = fs::read_to_string(rooted_path(root, "/etc/resolv.conf"))
+                        .unwrap_or_default();
+                    let applied = !servers.is_empty()
+                        && servers.iter().all(|server| {
+                            resolv.lines().any(|line| {
+                                let line = line.trim();
+                                line.strip_prefix("nameserver")
+                                    .map(|rest| rest.trim() == *server)
+                                    .unwrap_or(false)
+                            })
+                        });
+                    if !applied {
+                        reasons.push("DNS settings not applied".into());
+                    }
+                }
+            }
+        }
+        "memory" => {
+            if is_truthy(&settings.zram) && !rooted_path(root, "/sys/block/zram0").exists() {
+                reasons.push("ZRAM device not active".into());
+            }
+        }
+        "tuned" => {
+            if is_truthy(&settings.bbr) {
+                if let Some(value) = read_root_trimmed(&rooted_path(
+                    root,
+                    "/proc/sys/net/ipv4/tcp_congestion_control",
+                )) {
+                    if value != "bbr" {
+                        reasons.push("TCP BBR not active".into());
+                    }
+                }
+            }
+            if is_truthy(&settings.tuned) {
+                let profile = settings.tuned_profile.trim();
+                if !profile.is_empty() {
+                    if let Some(active) =
+                        read_root_trimmed(&rooted_path(root, "/etc/tuned/active_profile"))
+                    {
+                        if active != profile {
+                            reasons.push("Tuned active profile differs on host".into());
+                        }
+                    }
+                    let profile_paths = [
+                        format!("/etc/tuned/profiles/{}/tuned.conf", profile),
+                        format!("/etc/tuned/{}/tuned.conf", profile),
+                        format!("/usr/lib/tuned/profiles/{}/tuned.conf", profile),
+                        format!("/usr/lib/tuned/{}/tuned.conf", profile),
+                    ];
+                    if !profile_paths
+                        .iter()
+                        .any(|path| rooted_path(root, path).is_file())
+                    {
+                        reasons.push("Tuned profile not written".into());
+                    }
+                }
+            }
+        }
+        "systemd" => {
+            // The module writes every journald key verbatim; empty optional
+            // settings are written as blank values and must not count as drift.
+            let journald_expected = [
+                ("Storage", settings.journald_storage.trim()),
+                ("SystemMaxUse", settings.journald_system_max_use.trim()),
+                ("RuntimeMaxUse", settings.journald_runtime_max_use.trim()),
+                ("MaxRetentionSec", settings.journald_max_retention.trim()),
+                ("Compress", settings.journald_compress.trim()),
+                (
+                    "RateLimitIntervalSec",
+                    settings.journald_rate_limit_interval.trim(),
+                ),
+                ("RateLimitBurst", settings.journald_rate_limit_burst.trim()),
+            ];
+            let journald_configured = journald_expected
+                .iter()
+                .any(|(_, expected)| !expected.is_empty());
+            if journald_configured {
+                let path = rooted_path(root, "/etc/systemd/journald.conf.d/99-temper.conf");
+                let in_sync = fs::read_to_string(&path)
+                    .map(|text| {
+                        journald_expected.iter().all(|(key, expected)| {
+                            expected.is_empty()
+                                || ini_section_value(&text, "Journal", key).as_deref()
+                                    == Some(*expected)
+                        })
+                    })
+                    .unwrap_or(false);
+                if !in_sync {
+                    reasons.push("Journald drop-in out of sync".into());
+                }
+            }
+            if !settings.system_nofile.trim().is_empty() {
+                let path = rooted_path(root, "/etc/systemd/system.conf.d/99-temper.conf");
+                let in_sync = fs::read_to_string(&path)
+                    .map(|text| {
+                        ini_section_value(&text, "Manager", "DefaultLimitNOFILE").as_deref()
+                            == Some(settings.system_nofile.trim())
+                    })
+                    .unwrap_or(false);
+                if !in_sync {
+                    reasons.push("NOFILE limit drop-in out of sync".into());
+                }
+            }
+        }
+        "ssh" => {
+            if is_truthy(&settings.ssh_harden) {
+                let path = rooted_path(root, "/etc/ssh/sshd_config.d/99-temper-hardening.conf");
+                let configured_port = settings.ssh_port.trim();
+                let port_expected = if configured_port.is_empty() {
+                    "22"
+                } else {
+                    configured_port
+                };
+                let root_expected =
+                    normalize_ssh_setting_value("permit_root_login", &settings.permit_root_login);
+                let pw_expected =
+                    normalize_ssh_setting_value("ssh_password_auth", &settings.ssh_password_auth);
+                let raw_directives = [
+                    (
+                        "PermitEmptyPasswords",
+                        settings.ssh_permit_empty_passwords.trim(),
+                    ),
+                    (
+                        "AllowTcpForwarding",
+                        settings.ssh_allow_tcp_forwarding.trim(),
+                    ),
+                    (
+                        "AllowAgentForwarding",
+                        settings.ssh_allow_agent_forwarding.trim(),
+                    ),
+                    ("X11Forwarding", settings.ssh_x11_forwarding.trim()),
+                    ("MaxAuthTries", settings.ssh_max_auth_tries.trim()),
+                    ("LoginGraceTime", settings.ssh_login_grace_time.trim()),
+                    (
+                        "ClientAliveInterval",
+                        settings.ssh_client_alive_interval.trim(),
+                    ),
+                    (
+                        "ClientAliveCountMax",
+                        settings.ssh_client_alive_count_max.trim(),
+                    ),
+                ];
+                let in_sync = fs::read_to_string(&path)
+                    .map(|text| {
+                        let port_ok =
+                            ssh_dropin_directive(&text, "Port").as_deref() == Some(port_expected);
+                        let root_ok = ssh_dropin_directive(&text, "PermitRootLogin")
+                            .map(|value| {
+                                normalize_ssh_setting_value("permit_root_login", &value)
+                                    == root_expected
+                            })
+                            .unwrap_or(false);
+                        let pw_ok = ssh_dropin_directive(&text, "PasswordAuthentication")
+                            .map(|value| {
+                                normalize_ssh_setting_value("ssh_password_auth", &value)
+                                    == pw_expected
+                            })
+                            .unwrap_or(false);
+                        let fixed_ok = ssh_dropin_directive(&text, "PubkeyAuthentication")
+                            .as_deref()
+                            == Some("yes")
+                            && ssh_dropin_directive(&text, "KbdInteractiveAuthentication")
+                                .as_deref()
+                                == Some("no");
+                        let raw_ok = raw_directives.iter().all(|(directive, expected)| {
+                            ssh_dropin_directive(&text, directive).as_deref() == Some(*expected)
+                        });
+                        port_ok && root_ok && pw_ok && fixed_ok && raw_ok
+                    })
+                    .unwrap_or(false);
+                if !in_sync {
+                    reasons.push("SSH hardening drop-in out of sync".into());
+                }
+            }
+        }
+        "security" => {
+            if is_truthy(&settings.fail2ban)
+                && !rooted_path(root, "/etc/fail2ban/jail.d/99-temper.local").exists()
+            {
+                reasons.push("fail2ban jail drop-in missing".into());
+            }
+            if let Some(value) = read_root_trimmed(&rooted_path(
+                root,
+                "/proc/sys/net/ipv4/icmp_echo_ignore_all",
+            )) {
+                let host_disabled = value == "1";
+                if host_disabled != is_truthy(&settings.firewall_disable_ping) {
+                    reasons.push("ICMP ping setting differs on host".into());
+                }
+            }
+            let mac = settings.mac_mode.trim().to_ascii_lowercase();
+            if mac == "enforcing" || mac == "permissive" {
+                if let Some(value) =
+                    read_root_trimmed(&rooted_path(root, "/sys/fs/selinux/enforce"))
+                {
+                    let host_enforcing = value == "1";
+                    if host_enforcing != (mac == "enforcing") {
+                        reasons.push("SELinux mode differs on host".into());
+                    }
+                }
+            }
+        }
+        "containers" => {
+            if on_host {
+                match settings
+                    .container_runtime
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "podman" if !crate::sys::cmd::have("podman") => {
+                        reasons.push("Podman not installed".into());
+                    }
+                    "docker" if !crate::sys::cmd::have("docker") => {
+                        reasons.push("Docker not installed".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "proxy"
+            if !settings.proxy_url.trim().is_empty()
+                && !rooted_path(root, "/etc/profile.d/99-temper-proxy.sh").exists() =>
+        {
+            reasons.push("Proxy profile hook missing".into());
+        }
+        _ => {}
+    }
+    reasons
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn detect_module_drift(settings: &Settings, module: &str) -> Vec<String> {
+    detect_module_drift_in(settings, module, Path::new("/"))
+}
+
+#[cfg(not(test))]
+fn module_state_with_drift(settings: &Settings, module: &str, state: ModuleState) -> ModuleState {
+    if matches!(state, ModuleState::Applied) {
+        let reasons = detect_module_drift(settings, module);
+        if !reasons.is_empty() {
+            return ModuleState::OutOfSync(reasons);
+        }
+    }
+    state
+}
+
+#[cfg(test)]
+fn module_state_with_drift(_settings: &Settings, _module: &str, state: ModuleState) -> ModuleState {
+    state
 }
 
 #[derive(Debug, Clone)]
@@ -2824,7 +3224,6 @@ fn normalize_ssh_setting_value(key: &str, value: &str) -> String {
     value
 }
 
-#[cfg(not(test))]
 fn ini_section_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut in_section = false;
     let mut found = None;
@@ -2968,13 +3367,21 @@ impl App {
         app.refresh_module_states();
         if app.state_loaded {
             for idx in 0..MODULE_ORDER.len() {
-                if matches!(app.module_states[idx], ModuleState::Applied) {
+                if matches!(
+                    app.module_states[idx],
+                    ModuleState::Applied | ModuleState::OutOfSync(_)
+                ) {
                     app.copy_module_settings(MODULE_ORDER[idx]);
                 }
             }
         }
         #[cfg(not(test))]
-        app.sync_managed_dropins_to_setup();
+        {
+            app.sync_managed_dropins_to_setup();
+            for module in MODULE_ORDER {
+                app.refresh_module_drift(module);
+            }
+        }
         let any_configured = app
             .module_states
             .iter()
@@ -9941,7 +10348,7 @@ impl App {
                     }
                 }
             };
-            self.module_states[idx] = state;
+            self.module_states[idx] = module_state_with_drift(&self.settings, module, state);
         }
     }
 
@@ -9982,8 +10389,37 @@ impl App {
             touched = true;
         }
         if touched {
+            for (key, _) in pairs {
+                if let Some(meta) = meta::setting_meta_by_key(key) {
+                    self.refresh_module_drift(meta.module);
+                }
+            }
             let _ = self.save_state_after_action();
         }
+    }
+
+    #[cfg(not(test))]
+    fn refresh_module_drift(&mut self, module: &str) {
+        let Some(idx) = MODULE_ORDER.iter().position(|m| *m == module) else {
+            return;
+        };
+        if !matches!(
+            self.module_states[idx],
+            ModuleState::Applied | ModuleState::OutOfSync(_)
+        ) {
+            return;
+        }
+        let reasons = detect_module_drift(&self.settings, module);
+        self.module_states[idx] = if reasons.is_empty() {
+            ModuleState::Applied
+        } else {
+            ModuleState::OutOfSync(reasons)
+        };
+    }
+
+    #[cfg(test)]
+    fn refresh_module_drift(&mut self, _module: &str) {
+        let _ = self;
     }
 
     #[cfg(not(test))]
@@ -10109,7 +10545,10 @@ impl App {
         let Some(idx) = MODULE_ORDER.iter().position(|m| *m == "system") else {
             return;
         };
-        if !matches!(self.module_states[idx], ModuleState::Applied) {
+        if !matches!(
+            self.module_states[idx],
+            ModuleState::Applied | ModuleState::OutOfSync(_)
+        ) {
             return;
         }
         if let Ok(text) = fs::read_to_string("/etc/hostname") {
@@ -12055,6 +12494,64 @@ impl App {
         self.overlay = Some(Overlay::Checklist(ChecklistModal { kind, cursor: 0 }));
     }
 
+    fn open_firewall_services(&mut self) {
+        let (rules, backend) = match self.network.snapshot.as_ref() {
+            Some(snap) => (snap.firewall.clone(), snap.firewall_backend.clone()),
+            None => (Vec::new(), String::new()),
+        };
+        let active = crate::firewall::active_services(&rules);
+        self.overlay = Some(Overlay::FirewallServices(FirewallServicesModal {
+            cursor: 0,
+            desired: active.clone(),
+            active,
+            backend,
+        }));
+    }
+
+    fn apply_firewall_services(&mut self, modal: FirewallServicesModal) {
+        let added = modal.added();
+        let removed = modal.removed();
+        if added.is_empty() && removed.is_empty() {
+            self.set_status("No firewall service changes", StatusKind::Info);
+            return;
+        }
+        if removed.contains("ssh") && crate::sys::current_ssh_client_raw().is_some() {
+            self.set_status(
+                "Refused to remove ssh over an active SSH session — manage SSH rules individually",
+                StatusKind::Error,
+            );
+            return;
+        }
+        let added_vec: Vec<String> = added.into_iter().collect();
+        let removed_vec: Vec<String> = removed.into_iter().collect();
+        let mut ctx = self.make_action_ctx();
+        let rules = self
+            .network
+            .snapshot
+            .as_ref()
+            .map(|s| s.firewall.as_slice())
+            .unwrap_or(&[]);
+        let outcome =
+            crate::firewall::apply_services_batch(&mut ctx, &added_vec, &removed_vec, rules);
+        match outcome {
+            Ok(()) => self.set_status(
+                format!(
+                    "Firewall services updated (+{} added, -{} removed)",
+                    added_vec.len(),
+                    removed_vec.len()
+                ),
+                StatusKind::Ok,
+            ),
+            Err(e) => self.set_status(
+                format!("Firewall service update failed: {}", e),
+                StatusKind::Error,
+            ),
+        }
+        // Keep the cached snapshot visible and refresh the firewall scope in
+        // the background instead of blanking the table.
+        self.refresh_network_scope(crate::netinfo::NetScope::Firewall);
+    }
+
     fn open_commands(&mut self) {
         self.overlay = Some(Overlay::Commands(CommandModal::new()));
     }
@@ -13499,6 +13996,10 @@ impl App {
                     Overlay::Checklist(modal) => {
                         modal.cursor = step_index(modal.cursor, checklist_len, delta);
                     }
+                    Overlay::FirewallServices(modal) => {
+                        modal.cursor =
+                            step_index(modal.cursor, crate::firewall::SERVICES.len(), delta);
+                    }
                     Overlay::Packages(modal) => {
                         let len = modal.rows().len();
                         modal.cursor = step_index(modal.cursor, len, delta);
@@ -13528,12 +14029,16 @@ impl App {
                 }
             }
             ScrollArea::ChecklistList => {
-                let len = match &self.overlay {
-                    Some(Overlay::Checklist(m)) => m.len(&self.settings),
-                    _ => 0,
-                };
-                if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
-                    modal.cursor = step_index(modal.cursor, len, delta);
+                if let Some(Overlay::FirewallServices(modal)) = self.overlay.as_mut() {
+                    modal.cursor = step_index(modal.cursor, crate::firewall::SERVICES.len(), delta);
+                } else {
+                    let len = match &self.overlay {
+                        Some(Overlay::Checklist(m)) => m.len(&self.settings),
+                        _ => 0,
+                    };
+                    if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
+                        modal.cursor = step_index(modal.cursor, len, delta);
+                    }
                 }
             }
             ScrollArea::CommandList => {
@@ -14222,19 +14727,26 @@ impl App {
                 }
             }
             HitAction::ChecklistRow(idx) => {
-                if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
-                    modal.cursor = idx;
-                }
-                let mut module = None;
-                if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
-                    modal.toggle(&mut self.settings, idx);
-                    module = Some(match modal.kind {
-                        ChecklistKind::ProxyTargets => "proxy",
-                        ChecklistKind::FirewallPresets => "security",
-                    });
-                }
-                if let Some(module) = module {
-                    self.sync_module_selection_for(module);
+                if let Some(Overlay::FirewallServices(modal)) = self.overlay.as_mut() {
+                    if let Some(svc) = crate::firewall::SERVICES.get(idx) {
+                        modal.cursor = idx;
+                        modal.toggle(svc.name);
+                    }
+                } else {
+                    if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
+                        modal.cursor = idx;
+                    }
+                    let mut module = None;
+                    if let Some(Overlay::Checklist(modal)) = self.overlay.as_mut() {
+                        modal.toggle(&mut self.settings, idx);
+                        module = Some(match modal.kind {
+                            ChecklistKind::ProxyTargets => "proxy",
+                            ChecklistKind::FirewallPresets => "security",
+                        });
+                    }
+                    if let Some(module) = module {
+                        self.sync_module_selection_for(module);
+                    }
                 }
             }
             HitAction::CleanupRow(idx) => {
@@ -15912,6 +16424,40 @@ impl App {
                     _ => self.overlay = Some(Overlay::Checklist(modal)),
                 }
             }
+            Overlay::FirewallServices(mut modal) => {
+                let len = crate::firewall::SERVICES.len();
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {}
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        modal.cursor = modal.cursor.saturating_sub(1);
+                        self.overlay = Some(Overlay::FirewallServices(modal));
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if len > 0 && modal.cursor + 1 < len {
+                            modal.cursor += 1;
+                        }
+                        self.overlay = Some(Overlay::FirewallServices(modal));
+                    }
+                    KeyCode::Home => {
+                        modal.cursor = 0;
+                        self.overlay = Some(Overlay::FirewallServices(modal));
+                    }
+                    KeyCode::End => {
+                        modal.cursor = len.saturating_sub(1);
+                        self.overlay = Some(Overlay::FirewallServices(modal));
+                    }
+                    KeyCode::Char(' ') => {
+                        if let Some(svc) = crate::firewall::SERVICES.get(modal.cursor) {
+                            modal.toggle(svc.name);
+                        }
+                        self.overlay = Some(Overlay::FirewallServices(modal));
+                    }
+                    KeyCode::Enter => {
+                        self.apply_firewall_services(modal);
+                    }
+                    _ => self.overlay = Some(Overlay::FirewallServices(modal)),
+                }
+            }
             Overlay::Picker(mut modal) => {
                 let len = modal.items.len();
                 match key.code {
@@ -16914,6 +17460,36 @@ impl App {
                     );
                 }
             }
+            KeyCode::Char('D') => {
+                let drifted: Vec<usize> = MODULE_ORDER
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| {
+                        matches!(
+                            self.module_states[*idx],
+                            ModuleState::OutOfSync(_) | ModuleState::Failed(_)
+                        )
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                if drifted.is_empty() {
+                    self.set_status("No out-of-sync modules to apply", StatusKind::Info);
+                } else {
+                    self.selected = [false; 9];
+                    for idx in &drifted {
+                        self.selected[*idx] = true;
+                    }
+                    if self.setup.module_idx != drifted[0] {
+                        self.setup.selected_row = 0;
+                        self.setup.tree_scroll = 0;
+                    }
+                    self.setup.module_idx = drifted[0];
+                    self.set_status(
+                        format!("Selected {} out-of-sync module(s)", drifted.len()),
+                        StatusKind::Warn,
+                    );
+                }
+            }
             KeyCode::Char('a') => {
                 self.selected = [true; 9];
                 self.set_status("All modules selected", StatusKind::Info);
@@ -17340,8 +17916,9 @@ impl App {
             }
             KeyCode::Char('a') if self.network.subview == 3 => {
                 self.overlay = Some(Overlay::Input(InputModal {
-                    title: "Add firewall rule".into(),
-                    prompt: "<port>[/proto] [from <src>], or deny/limit <port>[/proto]".into(),
+                    title: "Add firewall rule or service".into(),
+                    prompt: "<service> or <port>[/proto] [from <src>], or deny/limit <service|port>"
+                        .into(),
                     input: TextInput::new(""),
                     masked: false,
                     multiline: false,
@@ -17349,7 +17926,7 @@ impl App {
                     env: None,
                     default: None,
                     hint: Some(
-                        "Examples: 443/tcp, deny 8080/tcp, limit 22/tcp, 5432/tcp from 10.0.0.0/24"
+                        "Examples: http, https, 80/tcp, 443/udp, 8000:8100/tcp, deny 8080/tcp, 5432/tcp from 10.0.0.0/24"
                             .into(),
                     ),
                 }));
@@ -17406,6 +17983,9 @@ impl App {
                 )));
             }
             KeyCode::Char('s') if self.network.subview == 3 => {
+                self.open_firewall_services();
+            }
+            KeyCode::Char('P') if self.network.subview == 3 => {
                 let disable = self
                     .network
                     .snapshot
@@ -19191,7 +19771,11 @@ impl App {
                         if outcome.ok {
                             self.selected[idx] = false;
                             self.copy_module_settings(&outcome.module);
-                            self.module_states[idx] = ModuleState::Applied;
+                            self.module_states[idx] = module_state_with_drift(
+                                &self.settings,
+                                &outcome.module,
+                                ModuleState::Applied,
+                            );
                         } else {
                             self.selected[idx] = true;
                             self.module_states[idx] =
@@ -19205,7 +19789,12 @@ impl App {
             let applied: Vec<String> = MODULE_ORDER
                 .iter()
                 .enumerate()
-                .filter(|(idx, _)| matches!(self.module_states[*idx], ModuleState::Applied))
+                .filter(|(idx, _)| {
+                    matches!(
+                        self.module_states[*idx],
+                        ModuleState::Applied | ModuleState::OutOfSync(_)
+                    )
+                })
                 .map(|(_, m)| m.to_string())
                 .collect();
             self.settings.last_modules = applied.join(",");

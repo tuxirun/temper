@@ -145,6 +145,10 @@ Views:
   SSH Config, Fail2ban Config, Firewall, SELinux/MAC, Kernel Tuned & Limits,
   Storage Swap, Packages auto-updates and Containers Runtime) stay
   synchronized with `Setup` instead of showing false `●N` dirty markers.
+  Setup also verifies applied modules live against the host: managed files,
+  packages or `/proc`/`/sys` values that differ show an amber `drift` badge
+  and an amber `Out of sync with host` banner, and `[D] Drift` (or `D`)
+  selects only the out-of-sync modules so `r` can re-apply them.
 - `Host & Time`: hostname, timezone, locale (`/etc/locale.conf` `LANG`, written with
   `localectl set-locale` or atomically) and NTP. `Space`/`Enter` edits the
   highlighted field, `s` syncs the clock, `r` refreshes the cached values,
@@ -249,13 +253,17 @@ Views:
   `Cleanup` keeps `Space` toggle, `a`/`n` select all/none, `Enter`
   review/apply and `r` rescan.
 - `Firewall`: dedicated sidebar item with no sub-tabs, supporting both `ufw`
-  and `firewalld`. `a` adds a rule (`<port>[/proto] [from <src>]`, or
-  `deny`/`limit <port>[/proto]`), `d` deletes a rule (guarded), `b` bans a
-  remote IP (guarded), `u` unbans an IP, `t` enables/disables the firewall
-  (SSH is always pre-allowed before enabling UFW), `D` sets the default
-  incoming policy (`deny` or `reject`), `p` opens firewall presets, `s` toggles ICMP
-  ping, `g` restarts the container port guard and `r` refreshes. Firewall
-  rules show a `USED` badge with the owning process/container or `Unused`.
+  and `firewalld`. `a` adds a rule or named service
+  (`<service>`/`<port>[/proto] [from <src>]`, or `deny`/`limit ...`; e.g.
+  `http`, `https`, `80/tcp`, `443/udp`, `8000:8100/tcp`), `s` opens the
+  Services quick-picker (curated named services with active state, `Space` to
+  toggle and `Enter` to apply added/removed services in one batch), `d`
+  deletes a rule (guarded), `b` bans a remote IP (guarded), `u` unbans an IP,
+  `t` enables/disables the firewall (SSH is always pre-allowed before enabling
+  UFW), `D` sets the default incoming policy (`deny` or `reject`), `p` opens
+  firewall presets, `P` toggles ICMP ping, `g` restarts the container port
+  guard and `r` refreshes. Firewall rules show a `USED` badge with the owning
+  process/container or `Unused`.
 - `SSH`: `Config | Logins` sub-tabs switched with `←/→` or `Tab`. `Config`
   shows the effective `sshd` configuration (from `sshd -T`, falling back to
   sorted `/etc/ssh/sshd_config.d/*.conf` + `/etc/ssh/sshd_config`,
@@ -556,7 +564,7 @@ ASCII `user: <name>`) or press `Ctrl+U` to open the Target User switcher.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `TEMPER_FIREWALL` | `1` | Configure `ufw` (Debian family) or `firewalld` (RedHat family): deny incoming, allow outgoing, allow SSH first. |
-| `TEMPER_FIREWALL_PORTS` | *(empty)* | Extra allowed ports, for example `80/tcp,443/tcp,443/udp,8080,9000:9010/tcp`. |
+| `TEMPER_FIREWALL_PORTS` | *(empty)* | Extra allowed ports or named services, for example `80/tcp,443/tcp,443/udp,8080,9000:9010/tcp` or `http,https,wireguard`. Named services apply natively via `--add-service` on firewalld and expand to their ports on ufw. |
 | `TEMPER_FIREWALL_DOCKER_PROTECT` | `0` | Enable the `DOCKER-USER` inbound guard for published Docker ports. |
 | `TEMPER_FIREWALL_DEFAULT_INCOMING` | `deny` | Default incoming firewall policy: `deny` or `reject`. |
 | `TEMPER_FIREWALL_DISABLE_PING` | `0` | Disable IPv4/IPv6 ICMP echo replies (and add the firewalld ICMP block). |

@@ -82,6 +82,11 @@ fn module_row_spans(app: &App, module: &'static str) -> Vec<Span<'static>> {
             format!("{}{}", g.modified_dot(), modified),
             fg(theme::WARN).add_modifier(ratatui::style::Modifier::BOLD),
         ));
+    } else if matches!(app.module_states[idx], ModuleState::OutOfSync(_)) {
+        spans.push(Span::styled(
+            "drift".to_string(),
+            fg(theme::WARN).add_modifier(Modifier::BOLD),
+        ));
     } else if matches!(app.module_states[idx], ModuleState::Applied) {
         spans.push(Span::styled("applied".to_string(), fg(theme::OK)));
     }
@@ -239,6 +244,42 @@ fn render_modules(frame: &mut Frame, area: Rect, app: &mut App) {
             Rect::new(inner.x, y, inner.width, 1),
         );
     }
+}
+
+fn packages_summary_spans(app: &App) -> Vec<Span<'static>> {
+    let selected = crate::pkglist::parse_selected(&app.settings.packages);
+    let all = crate::pkglist::all_items();
+    let mut installed = 0usize;
+    let mut missing = 0usize;
+    let mut custom = 0usize;
+    for name in &selected {
+        match all.iter().find(|item| item.name == name) {
+            Some(item) => {
+                if crate::pkglist::item_installed(item) {
+                    installed += 1;
+                } else {
+                    missing += 1;
+                }
+            }
+            None => custom += 1,
+        }
+    }
+    let total = selected.len();
+    let mut text = if missing > 0 {
+        format!("{total} selected ({installed} installed, {missing} missing")
+    } else {
+        format!("{total} selected ({installed} installed")
+    };
+    if custom > 0 {
+        text.push_str(&format!(", {custom} custom"));
+    }
+    text.push(')');
+    let style = if missing > 0 {
+        fg(theme::WARN)
+    } else {
+        theme::base()
+    };
+    vec![Span::styled(text, style)]
 }
 
 fn tree_value_text(app: &App, meta: &SettingMeta) -> String {
@@ -408,7 +449,11 @@ fn tree_row_lines(app: &App, row: &TreeRow, width: usize, selected: bool) -> Vec
                 label_spans.push(Span::styled(marker, theme::warn()));
             }
             label_spans.push(Span::styled(meta.label.to_string(), label_style));
-            let value_spans = semantic_spans(app, &tree_value_text(app, meta));
+            let value_spans = if meta.key == "packages" {
+                packages_summary_spans(app)
+            } else {
+                semantic_spans(app, &tree_value_text(app, meta))
+            };
             let lines = leader_lines(label_spans, value_spans, width, selected);
             if *dimmed && !selected {
                 dim_lines(lines)
@@ -431,21 +476,29 @@ fn render_tree(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
     let mut rows_area = inner;
-    if let ModuleState::Failed(err) = &app.module_states[app.setup.module_idx] {
-        let err = err.trim();
-        let glyph = if app.glyphs.utf8 { "✗" } else { "x" };
-        let message = if err.is_empty() {
-            format!("{glyph} Last run failed — press [r] to retry")
-        } else {
-            format!("{glyph} Last run failed: {err} — press [r] to retry")
-        };
-        let chunks = wrap_styled_spans(
-            vec![Span::styled(
-                message,
-                fg(theme::ERR).add_modifier(Modifier::BOLD),
-            )],
-            inner.width as usize,
-        );
+    let state_banner = match &app.module_states[app.setup.module_idx] {
+        ModuleState::Failed(err) => {
+            let err = err.trim();
+            let glyph = if app.glyphs.utf8 { "✗" } else { "x" };
+            let message = if err.is_empty() {
+                format!("{glyph} Last run failed — press [r] to retry")
+            } else {
+                format!("{glyph} Last run failed: {err} — press [r] to retry")
+            };
+            Some((message, fg(theme::ERR).add_modifier(Modifier::BOLD)))
+        }
+        ModuleState::OutOfSync(reasons) => {
+            let glyph = if app.glyphs.utf8 { "⚠" } else { "!" };
+            let message = format!(
+                "{glyph} Out of sync with host: {} — press [D] or [Space] then [r] to apply",
+                reasons.join("; ")
+            );
+            Some((message, fg(theme::WARN).add_modifier(Modifier::BOLD)))
+        }
+        _ => None,
+    };
+    if let Some((message, style)) = state_banner {
+        let chunks = wrap_styled_spans(vec![Span::styled(message, style)], inner.width as usize);
         let mut banner: Vec<Line<'static>> = chunks.into_iter().map(Line::from).collect();
         banner.push(Line::from(Span::styled(
             "─".repeat(inner.width as usize),
@@ -597,6 +650,20 @@ fn render_setup_actions(frame: &mut Frame, area: Rect, app: &mut App) {
             HitAction::FooterKey("R".into()),
         ),
     ];
+    if app
+        .module_states
+        .iter()
+        .any(|s| matches!(s, ModuleState::OutOfSync(_)))
+    {
+        entries.insert(
+            1,
+            (
+                "[D] Drift".to_string(),
+                theme::warn(),
+                HitAction::FooterKey("D".into()),
+            ),
+        );
+    }
     if app
         .module_states
         .iter()

@@ -689,6 +689,15 @@ pub const GROUPS: &[GroupMeta] = &[
     ),
     g(
         "packages",
+        "packages_lsd",
+        "lsd",
+        None,
+        None,
+        None,
+        "Custom lsd configuration when lsd is installed.",
+    ),
+    g(
+        "packages",
         "packages_aliases",
         "Aliases",
         Some("install_aliases"),
@@ -1282,7 +1291,7 @@ pub const METAS: &[SettingMeta] = &[
         "lsd_custom_config",
         "TEMPER_LSD_CUSTOM_CONFIG",
         "packages",
-        "packages_aliases",
+        "packages_lsd",
         "Custom lsd config",
         "Deploy temper's default config.yaml when lsd is selected in Packages",
         BOOL,
@@ -1968,10 +1977,10 @@ pub const METAS: &[SettingMeta] = &[
         "TEMPER_FIREWALL_PORTS",
         "security",
         "security_firewall",
-        "Extra ports",
-        "Extra allowed ports, e.g. 80/tcp,443/tcp,9000:9010/tcp.",
+        "Extra ports/services",
+        "Extra allowed ports or named services, e.g. http,https,8080/tcp,9000:9010/tcp.",
         TEXT,
-        "Comma/space-separated port entries",
+        "Comma/space-separated services or ports (http,https,8080/tcp)",
     ),
     m(
         "firewall_docker_protect",
@@ -2412,7 +2421,19 @@ fn field_matches(settings: &Settings, field: &str, allowed: &[&str]) -> bool {
     allowed.iter().any(|a| value == a.to_ascii_lowercase())
 }
 
+fn lsd_requested(settings: &Settings) -> bool {
+    let selected = crate::pkglist::parse_selected(&settings.packages);
+    let in_extra = settings
+        .extra_packages
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .any(|token| token.trim() == "lsd");
+    selected.contains("lsd") || in_extra || is_truthy(&settings.install_lsd)
+}
+
 fn group_show_if(settings: &Settings, group: &GroupMeta) -> bool {
+    if group.id == "packages_lsd" {
+        return lsd_requested(settings);
+    }
     match group.show_if {
         Some((field, allowed)) => field_matches(settings, field, allowed),
         None => true,

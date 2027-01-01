@@ -796,6 +796,158 @@ mod tests {
     }
 
     #[test]
+    fn firewall_services_footer_buttons_route_to_modal_keys() {
+        let mut app = test_app();
+        app.switch_section(app::Section::Firewall);
+        app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
+            firewall: Vec::new(),
+            firewall_status: "Status: active".into(),
+            firewall_backend: "ufw".into(),
+            firewall_active: true,
+            ..Default::default()
+        });
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(matches!(
+            app.overlay,
+            Some(app::Overlay::FirewallServices(_))
+        ));
+        // [Enter] Apply with no changes closes the modal cleanly.
+        app.handle_hit(crate::tui::hitmap::HitAction::FooterKey("Enter".into()));
+        assert!(app.overlay.is_none());
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        // [Space] Toggle toggles the highlighted service.
+        app.handle_hit(crate::tui::hitmap::HitAction::FooterKey("Space".into()));
+        match &app.overlay {
+            Some(app::Overlay::FirewallServices(modal)) => {
+                assert!(modal.desired.contains("http"));
+                assert!(modal.added().contains("http"));
+            }
+            other => panic!("expected firewall services picker, got {other:?}"),
+        }
+        // [Esc] Cancel closes the picker.
+        app.handle_hit(crate::tui::hitmap::HitAction::FooterKey("Esc".into()));
+        assert!(app.overlay.is_none());
+    }
+
+    #[test]
+    fn firewall_services_picker_reflects_active_services_and_toggles() {
+        let mut app = test_app();
+        app.switch_section(app::Section::Firewall);
+        // firewalld: http active through a named service rule.
+        app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
+            firewall: vec![crate::firewall::Rule {
+                num: 1,
+                to: "http (service)".into(),
+                action: "ALLOW (firewalld)".into(),
+                from: "anywhere".into(),
+                kind: crate::firewall::RuleKind::FirewalldService("http".into()),
+            }],
+            firewall_status: "Status: active (firewalld)".into(),
+            firewall_backend: "firewalld".into(),
+            firewall_active: true,
+            ..Default::default()
+        });
+        let text = frame_text(&mut app, 140, 32);
+        assert!(text.contains("[s] Services"), "{text}");
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        match &app.overlay {
+            Some(app::Overlay::FirewallServices(modal)) => {
+                assert_eq!(modal.backend, "firewalld");
+                assert!(modal.active.contains("http"));
+                assert!(modal.desired.contains("http"));
+                assert!(!modal.desired.contains("https"));
+            }
+            other => panic!("expected firewall services picker, got {other:?}"),
+        }
+        let text = frame_text(&mut app, 120, 32);
+        assert!(text.contains("Firewall Services"), "{text}");
+        assert!(text.contains("firewalld native service"), "{text}");
+        assert!(text.contains("HTTP web server"), "{text}");
+
+        // Space toggles the desired state; cursor moves with Up/Down.
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(' '),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        match &app.overlay {
+            Some(app::Overlay::FirewallServices(modal)) => {
+                assert!(!modal.desired.contains("http"));
+                assert!(modal.removed().contains("http"));
+            }
+            other => panic!("expected firewall services picker, got {other:?}"),
+        }
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char(' '),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        match &app.overlay {
+            Some(app::Overlay::FirewallServices(modal)) => {
+                assert_eq!(modal.cursor, 1);
+                assert!(modal.desired.contains("https"));
+                assert!(modal.added().contains("https"));
+            }
+            other => panic!("expected firewall services picker, got {other:?}"),
+        }
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(app.overlay.is_none());
+
+        // UFW: https active through a 443/tcp port rule.
+        app.switch_section(app::Section::Firewall);
+        app.network.snapshot = Some(crate::netinfo::NetworkSnapshot {
+            firewall: vec![crate::firewall::Rule {
+                num: 1,
+                to: "443/tcp".into(),
+                action: "ALLOW IN".into(),
+                from: "Anywhere".into(),
+                kind: crate::firewall::RuleKind::Ufw,
+            }],
+            firewall_status: "Status: active".into(),
+            firewall_backend: "ufw".into(),
+            firewall_active: true,
+            ..Default::default()
+        });
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('s'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        match &app.overlay {
+            Some(app::Overlay::FirewallServices(modal)) => {
+                assert_eq!(modal.backend, "ufw");
+                assert!(modal.active.contains("https"));
+                assert!(modal.desired.contains("https"));
+                assert!(!modal.active.contains("http"));
+                assert!(!modal.active.contains("wireguard"));
+            }
+            other => panic!("expected firewall services picker, got {other:?}"),
+        }
+        let text = frame_text(&mut app, 120, 32);
+        assert!(text.contains("ufw port rules"), "{text}");
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(app.overlay.is_none());
+    }
+
+    #[test]
     fn log_priority_badges_align_and_plain_sources_are_compact() {
         let mut app = test_app();
         app.switch_section(app::Section::Logs);
@@ -4162,6 +4314,267 @@ mod tests {
     }
 
     #[test]
+    fn detect_module_drift_in_flags_and_clears_host_drift() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "temper-drift-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let write = |rel: &str, content: &str| {
+            let path = root.join(rel.trim_start_matches('/'));
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, content).unwrap();
+        };
+
+        let settings = crate::config::Settings {
+            packages: "curl,my-custom-tool".into(),
+            hostname: "drift-host".into(),
+            firewall_disable_ping: "1".into(),
+            fail2ban: "0".into(),
+            journald_runtime_max_use: String::new(),
+            journald_rate_limit_interval: String::new(),
+            system_nofile: String::new(),
+            tuned: "0".into(),
+            bbr: "0".into(),
+            ssh_harden: "0".into(),
+            ..crate::config::Settings::default()
+        };
+
+        // Missing bash-completion hooks and aliases file.
+        let packages = app::detect_module_drift_in(&settings, "packages", &root);
+        assert!(
+            packages.iter().any(|r| r.contains("Bash completion")),
+            "{packages:?}"
+        );
+        assert!(
+            packages.iter().any(|r| r.contains("aliases")),
+            "{packages:?}"
+        );
+
+        // ICMP ping mismatch.
+        write("/proc/sys/net/ipv4/icmp_echo_ignore_all", "0\n");
+        let security = app::detect_module_drift_in(&settings, "security", &root);
+        assert!(security.iter().any(|r| r.contains("ICMP")), "{security:?}");
+
+        // Hostname mismatch.
+        write("/etc/hostname", "other-host\n");
+        let system = app::detect_module_drift_in(&settings, "system", &root);
+        assert!(system.iter().any(|r| r.contains("Hostname")), "{system:?}");
+
+        // Journald drop-in with empty optional fields is not drift, but an
+        // unrepresentative Compress value is.
+        let journald = "/etc/systemd/journald.conf.d/99-temper.conf";
+        let missing = app::detect_module_drift_in(&settings, "systemd", &root);
+        assert!(
+            missing.iter().any(|r| r.contains("Journald")),
+            "{missing:?}"
+        );
+        write(
+            journald,
+            "[Journal]\nStorage=persistent\nSystemMaxUse=500M\nRuntimeMaxUse=\nMaxRetentionSec=1month\nCompress=1\nRateLimitIntervalSec=\nRateLimitBurst=10000\n",
+        );
+        let wrong_compress = app::detect_module_drift_in(&settings, "systemd", &root);
+        assert!(
+            wrong_compress.iter().any(|r| r.contains("Journald")),
+            "Compress=1 must not match the written Compress=yes: {wrong_compress:?}"
+        );
+        write(
+            journald,
+            "[Journal]\nStorage=persistent\nSystemMaxUse=500M\nRuntimeMaxUse=\nMaxRetentionSec=1month\nCompress=yes\nRateLimitIntervalSec=\nRateLimitBurst=10000\n",
+        );
+        let partial = app::detect_module_drift_in(&settings, "systemd", &root);
+        assert!(
+            partial.is_empty(),
+            "empty optional journald fields must not trigger drift: {partial:?}"
+        );
+
+        // Tuned drift: stock profile locations and active_profile matching.
+        let tuned_settings = crate::config::Settings {
+            tuned: "1".into(),
+            tuned_profile: "temper".into(),
+            bbr: "0".into(),
+            ..crate::config::Settings::default()
+        };
+        write(
+            "/usr/lib/tuned/temper/tuned.conf",
+            "[main]\nsummary=temper\n",
+        );
+        write("/etc/tuned/active_profile", "temper\n");
+        let tuned = app::detect_module_drift_in(&tuned_settings, "tuned", &root);
+        assert!(
+            tuned.is_empty(),
+            "stock tuned profile must clear drift: {tuned:?}"
+        );
+        write("/etc/tuned/active_profile", "balanced\n");
+        let tuned = app::detect_module_drift_in(&tuned_settings, "tuned", &root);
+        assert!(
+            tuned
+                .iter()
+                .any(|r| r.contains("Tuned active profile differs on host")),
+            "{tuned:?}"
+        );
+        write("/etc/tuned/active_profile", "temper\n");
+        let _ = fs::remove_file(root.join("usr/lib/tuned/temper/tuned.conf"));
+        write(
+            "/usr/lib/tuned/profiles/temper/tuned.conf",
+            "[main]\nsummary=temper\n",
+        );
+        let tuned = app::detect_module_drift_in(&tuned_settings, "tuned", &root);
+        assert!(
+            tuned.is_empty(),
+            "stock profiles/ tuned layout must clear drift: {tuned:?}"
+        );
+        let _ = fs::remove_file(root.join("usr/lib/tuned/profiles/temper/tuned.conf"));
+        let tuned = app::detect_module_drift_in(&tuned_settings, "tuned", &root);
+        assert!(
+            tuned
+                .iter()
+                .any(|r| r.contains("Tuned profile not written")),
+            "{tuned:?}"
+        );
+
+        // Once every managed file matches, drift clears.
+        write("/etc/profile.d/99-temper-completion.sh", "# hook\n");
+        write(
+            "/usr/share/bash-completion/completions/temper",
+            "# completion\n",
+        );
+        write("/usr/share/bash-completion/bash_completion", "# bash\n");
+        write("/etc/profile.d/aliases.sh", "alias ll='ls -l'\n");
+        write("/proc/sys/net/ipv4/icmp_echo_ignore_all", "1\n");
+        write("/etc/hostname", "drift-host\n");
+        for module in ["packages", "security", "system", "systemd"] {
+            let reasons = app::detect_module_drift_in(&settings, module, &root);
+            assert!(reasons.is_empty(), "{module} still drifted: {reasons:?}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn setup_out_of_sync_module_renders_drift_badge_banner_and_action() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app();
+        app.switch_section(app::Section::Setup);
+        app.module_states = std::array::from_fn(|_| app::ModuleState::None);
+        app.module_states[8] = app::ModuleState::OutOfSync(vec!["profile missing".into()]);
+        app.module_states[6] = app::ModuleState::Failed("ssh failed".into());
+        app.module_states[1] = app::ModuleState::Applied;
+        app.setup.module_idx = 8;
+        app.setup.focus = app::Focus::Tree;
+        app.nav_focus = app::NavFocus::Content;
+        let (buffer, text) = frame_cells(&mut app, 180, 40);
+        assert!(text.contains("[D] Drift"), "{text}");
+        assert_eq!(fg_at(&buffer, &text, "[D] Drift"), crate::tui::theme::WARN);
+        assert!(
+            text.contains(
+                "Out of sync with host: profile missing — press [D] or [Space] then [r] to apply"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            fg_at(&buffer, &text, "Out of sync with host:"),
+            crate::tui::theme::WARN
+        );
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(180)
+            .map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect();
+        let (y, line) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.contains("containers") && line.contains("drift"))
+            .unwrap_or_else(|| panic!("drift containers badge missing: {text}"));
+        let x = line[..line.find("drift").unwrap()].chars().count();
+        assert_eq!(buffer.content()[y * 180 + x].fg, crate::tui::theme::WARN);
+
+        app.selected = [false; 9];
+        app.handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE));
+        for (idx, selected) in app.selected.iter().enumerate() {
+            assert_eq!(*selected, idx == 6 || idx == 8, "selected state at {idx}");
+        }
+    }
+
+    #[test]
+    fn setup_packages_row_is_concise_and_lsd_not_in_aliases() {
+        let mut app = test_app();
+        app.switch_section(app::Section::Setup);
+        app.setup.module_idx = 2;
+        app.module_states = std::array::from_fn(|_| app::ModuleState::None);
+        let text = frame_text(&mut app, 140, 40);
+        assert!(text.contains(" selected ("), "{text}");
+        assert!(text.contains(" installed"), "{text}");
+        assert!(!text.contains("curl,wget"), "{text}");
+
+        app.settings.packages = "my-custom-tool".into();
+        let text = frame_text(&mut app, 140, 40);
+        assert!(
+            text.contains("1 selected (0 installed, 1 custom)"),
+            "{text}"
+        );
+
+        assert_eq!(
+            meta::setting_meta_by_key("lsd_custom_config")
+                .unwrap()
+                .group,
+            "packages_lsd"
+        );
+        let closed = std::collections::BTreeSet::new();
+        let default_rows = meta::build_tree(&app.settings, &app.settings, "packages", &closed, "");
+        assert!(
+            !default_rows.iter().any(|row| matches!(
+                row,
+                meta::TreeRow::Setting { meta, .. } if meta.key == "lsd_custom_config"
+            )),
+            "{default_rows:?}"
+        );
+
+        let mut lsd_settings = app.settings.clone();
+        lsd_settings.install_lsd = "1".into();
+        let rows = meta::build_tree(&lsd_settings, &lsd_settings, "packages", &closed, "");
+        assert!(
+            rows.iter().any(|row| matches!(
+                row,
+                meta::TreeRow::Group { group, .. } if group.id == "packages_lsd"
+            )),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| matches!(
+                row,
+                meta::TreeRow::Setting { meta, .. } if meta.key == "lsd_custom_config"
+            )),
+            "{rows:?}"
+        );
+        assert!(rows.iter().all(|row| !matches!(
+            row,
+            meta::TreeRow::Setting { meta, .. }
+                if meta.key == "lsd_custom_config" && meta.group != "packages_lsd"
+        )));
+
+        let package_lsd = crate::config::Settings {
+            packages: "lsd,curl".into(),
+            ..crate::config::Settings::default()
+        };
+        let rows = meta::build_tree(&package_lsd, &package_lsd, "packages", &closed, "");
+        assert!(
+            rows.iter().any(|row| matches!(
+                row,
+                meta::TreeRow::Setting { meta, .. } if meta.key == "lsd_custom_config"
+            )),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn finish_run_partial_failure_unqueues_ok_and_keeps_failed_queued() {
         let mut app = test_app();
         app.selected[6] = true;
@@ -5940,14 +6353,16 @@ mod tests {
                     ),
                     "row {row}: {line}"
                 );
-                let inner = line.find(']').unwrap();
+                let inner_byte = line.find(']').unwrap();
+                let inner = line[..inner_byte].chars().count();
                 let bar_cell = &buffer.content()[row * 150 + inner];
                 assert_eq!(bar_cell.bg, crate::tui::theme::BG, "row {row}: {line}");
             } else {
                 // Unconfigured swap: a muted, fixed 5-char placeholder.
                 assert!(line.contains("   --"), "row {row}: {line}");
             }
-            let end = line.find(']').expect("meter end");
+            let end_byte = line.find(']').expect("meter end");
+            let end = line[..end_byte].chars().count();
             let cell = &buffer.content()[row * 150 + end];
             assert_eq!(cell.bg, crate::tui::theme::BG, "row {row}: {line}");
         }

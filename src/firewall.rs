@@ -11,6 +11,7 @@ use crate::audit;
 use crate::sys::cmd::have;
 use crate::sys::{valid_ip, Ctx};
 use anyhow::{anyhow, Result};
+use std::collections::BTreeSet;
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,217 @@ impl Rule {
     pub fn allows(&self) -> bool {
         self.action.to_ascii_uppercase().contains("ALLOW")
     }
+}
+
+/// A curated firewall service: the firewalld service name plus the ports UFW
+/// should allow for the same service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirewallService {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub ports_desc: &'static str,
+    pub ufw_ports: &'static [&'static str],
+}
+
+pub const SERVICES: &[FirewallService] = &[
+    FirewallService {
+        name: "http",
+        label: "HTTP web server",
+        ports_desc: "80/tcp",
+        ufw_ports: &["80/tcp"],
+    },
+    FirewallService {
+        name: "https",
+        label: "HTTPS web server",
+        ports_desc: "443/tcp",
+        ufw_ports: &["443/tcp"],
+    },
+    FirewallService {
+        name: "ssh",
+        label: "SSH remote shell",
+        ports_desc: "22/tcp",
+        ufw_ports: &["22/tcp"],
+    },
+    FirewallService {
+        name: "dns",
+        label: "DNS resolver",
+        ports_desc: "53/tcp, 53/udp",
+        ufw_ports: &["53/tcp", "53/udp"],
+    },
+    FirewallService {
+        name: "smtp",
+        label: "SMTP mail server",
+        ports_desc: "25/tcp",
+        ufw_ports: &["25/tcp"],
+    },
+    FirewallService {
+        name: "smtps",
+        label: "SMTPS mail (TLS)",
+        ports_desc: "465/tcp",
+        ufw_ports: &["465/tcp"],
+    },
+    FirewallService {
+        name: "submission",
+        label: "Mail submission",
+        ports_desc: "587/tcp",
+        ufw_ports: &["587/tcp"],
+    },
+    FirewallService {
+        name: "imap",
+        label: "IMAP mail",
+        ports_desc: "143/tcp",
+        ufw_ports: &["143/tcp"],
+    },
+    FirewallService {
+        name: "imaps",
+        label: "IMAPS mail (TLS)",
+        ports_desc: "993/tcp",
+        ufw_ports: &["993/tcp"],
+    },
+    FirewallService {
+        name: "mysql",
+        label: "MySQL/MariaDB database",
+        ports_desc: "3306/tcp",
+        ufw_ports: &["3306/tcp"],
+    },
+    FirewallService {
+        name: "postgresql",
+        label: "PostgreSQL database",
+        ports_desc: "5432/tcp",
+        ufw_ports: &["5432/tcp"],
+    },
+    FirewallService {
+        name: "redis",
+        label: "Redis server",
+        ports_desc: "6379/tcp",
+        ufw_ports: &["6379/tcp"],
+    },
+    FirewallService {
+        name: "wireguard",
+        label: "WireGuard VPN",
+        ports_desc: "51820/udp",
+        ufw_ports: &["51820/udp"],
+    },
+    FirewallService {
+        name: "cockpit",
+        label: "Cockpit web console",
+        ports_desc: "9090/tcp",
+        ufw_ports: &["9090/tcp"],
+    },
+    FirewallService {
+        name: "ntp",
+        label: "NTP time sync",
+        ports_desc: "123/udp",
+        ufw_ports: &["123/udp"],
+    },
+    FirewallService {
+        name: "ftp",
+        label: "FTP file transfer",
+        ports_desc: "21/tcp",
+        ufw_ports: &["21/tcp"],
+    },
+    FirewallService {
+        name: "rsyncd",
+        label: "rsync daemon",
+        ports_desc: "873/tcp",
+        ufw_ports: &["873/tcp"],
+    },
+];
+
+pub fn lookup_service(name: &str) -> Option<&'static FirewallService> {
+    let name = name.trim();
+    SERVICES
+        .iter()
+        .find(|svc| svc.name.eq_ignore_ascii_case(name))
+}
+
+/// Firewalld/UFW service names are alphanumeric plus `-`, `_` and `.`, starting
+/// with an alphanumeric character and containing at least one letter so bare
+/// ports and inverted ranges (`99999`, `0`, `9000-8000`) are never treated as
+/// service names.
+pub fn is_valid_service_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && name.chars().any(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn ufw_rule_matches_port_spec(rule: &Rule, spec: &str) -> bool {
+    let (port_part, proto) = match spec.split_once('/') {
+        Some((p, proto)) => (p.trim(), proto.trim()),
+        None => (spec.trim(), "tcp"),
+    };
+    let rule_proto = rule.proto().trim();
+    if !rule_proto.eq_ignore_ascii_case("any") && !rule_proto.eq_ignore_ascii_case(proto) {
+        return false;
+    }
+    let to = rule.to.trim();
+    let to_ports = to.split_once('/').map(|(p, _)| p).unwrap_or(to);
+    to_ports.split(',').map(str::trim).any(|entry| {
+        if let Some((start, end)) = entry.split_once(':').or_else(|| entry.split_once('-')) {
+            let start = start.trim().parse::<u32>().unwrap_or(u32::MAX);
+            let end = end.trim().parse::<u32>().unwrap_or(0);
+            let port = port_part.parse::<u32>().unwrap_or(0);
+            port >= start && port <= end
+        } else {
+            entry == port_part
+        }
+    })
+}
+
+fn rule_service_name(rule: &Rule) -> Option<String> {
+    if let RuleKind::FirewalldService(name) = &rule.kind {
+        return Some(name.trim().to_ascii_lowercase());
+    }
+    let first = rule.to.split_whitespace().next()?;
+    let first = first.strip_prefix("service:").unwrap_or(first);
+    if first.is_empty()
+        || first
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '/' | ',' | ':' | '-'))
+    {
+        return None;
+    }
+    Some(first.to_ascii_lowercase())
+}
+
+/// True when the rule represents the given service: a firewalld service rule
+/// (`service:<name>` or `<name>`) or an allow rule covering any of the service's
+/// UFW ports.
+pub fn rule_matches_service(rule: &Rule, svc: &FirewallService) -> bool {
+    if !rule.allows() {
+        return false;
+    }
+    let from = rule.from.trim();
+    if !(from.is_empty() || from.eq_ignore_ascii_case("anywhere")) {
+        return false;
+    }
+    if let Some(name) = rule_service_name(rule) {
+        if name.eq_ignore_ascii_case(svc.name) {
+            return true;
+        }
+    }
+    svc.ufw_ports
+        .iter()
+        .any(|spec| ufw_rule_matches_port_spec(rule, spec))
+}
+
+/// Curated services currently allowed by the given rules.
+pub fn active_services(rules: &[Rule]) -> BTreeSet<String> {
+    let mut active = BTreeSet::new();
+    for svc in SERVICES {
+        if rules.iter().any(|rule| rule_matches_service(rule, svc)) {
+            active.insert(svc.name.to_string());
+        }
+    }
+    active
 }
 
 fn is_verb(token: &str) -> bool {
@@ -633,7 +845,335 @@ pub fn is_active() -> bool {
     collect_snapshot().active
 }
 
+fn service_target(port: &str, proto: &str) -> Option<String> {
+    let trimmed = port.trim();
+    if trimmed.is_empty() || trimmed.contains('/') {
+        return None;
+    }
+    if proto != "tcp" || valid_rule_target(trimmed, proto) {
+        return None;
+    }
+    if is_valid_service_name(trimmed) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn add_service(ctx: &mut Ctx, service: &str) -> Result<()> {
+    let service = service.trim();
+    if !is_valid_service_name(service) {
+        return Err(anyhow!("invalid firewall service name '{}'", service));
+    }
+    let backend = backend();
+    let result: Result<()> = match backend {
+        "firewalld" => ctx
+            .run_cmd(
+                &format!("Allow service {} in firewalld", service),
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    &format!("--add-service={}", service),
+                ],
+            )
+            .and_then(|_| {
+                ctx.run_cmd("Reload firewalld", &["firewall-cmd", "--reload"])
+                    .map(|_| ())
+            }),
+        "ufw" => {
+            if let Some(svc) = lookup_service(service) {
+                let mut res = Ok(());
+                for &port in svc.ufw_ports {
+                    res = ctx.run_cmd(
+                        &format!("Allow {} in UFW (service {})", port, svc.name),
+                        &["ufw", "allow", port],
+                    );
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                res
+            } else {
+                ctx.run_cmd(
+                    &format!("Allow service {} in UFW", service),
+                    &["ufw", "allow", service],
+                )
+            }
+        }
+        _ => Err(anyhow!("no supported firewall frontend found")),
+    };
+    audit_firewall("add-service", service, &result, ctx.dry_run);
+    result
+}
+
+pub fn remove_service(ctx: &mut Ctx, service: &str) -> Result<()> {
+    let service = service.trim();
+    if !is_valid_service_name(service) {
+        return Err(anyhow!("invalid firewall service name '{}'", service));
+    }
+    let backend = backend();
+    let result: Result<()> = match backend {
+        "firewalld" => ctx
+            .run_cmd(
+                &format!("Remove service {} from firewalld", service),
+                &[
+                    "firewall-cmd",
+                    "--permanent",
+                    &format!("--remove-service={}", service),
+                ],
+            )
+            .and_then(|_| {
+                ctx.run_cmd("Reload firewalld", &["firewall-cmd", "--reload"])
+                    .map(|_| ())
+            }),
+        "ufw" => {
+            if let Some(svc) = lookup_service(service) {
+                let mut res = Ok(());
+                for &port in svc.ufw_ports {
+                    res = ctx.run_cmd(
+                        &format!("Delete UFW allow {} (service {})", port, svc.name),
+                        &["ufw", "delete", "allow", port],
+                    );
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                res
+            } else {
+                ctx.run_cmd(
+                    &format!("Delete UFW allow for service {}", service),
+                    &["ufw", "delete", "allow", service],
+                )
+            }
+        }
+        _ => Err(anyhow!("no supported firewall frontend found")),
+    };
+    audit_firewall("remove-service", service, &result, ctx.dry_run);
+    result
+}
+
+fn firewalld_port_rule_matches_spec(rule: &Rule, spec: &str) -> bool {
+    let RuleKind::FirewalldPort(port_spec) = &rule.kind else {
+        return false;
+    };
+    let from = rule.from.trim();
+    if !(from.is_empty() || from.eq_ignore_ascii_case("anywhere")) {
+        return false;
+    }
+    let normalize = |s: &str| {
+        let s = s.trim().to_ascii_lowercase().replace(':', "-");
+        if s.contains('/') {
+            s
+        } else {
+            format!("{}/tcp", s)
+        }
+    };
+    normalize(port_spec) == normalize(spec)
+}
+
+/// firewalld arguments to close a service. A matching `FirewalldService` rule
+/// removes the service; a blanket port rule backing one of the service's UFW
+/// ports removes that port too. When there is no service rule and no matching
+/// port rule, the service name itself is removed as a fallback.
+pub fn firewalld_remove_args_for_service(service: &str, current_rules: &[Rule]) -> Vec<String> {
+    let service = service.trim();
+    let has_service_rule = current_rules.iter().any(|rule| {
+        matches!(&rule.kind, RuleKind::FirewalldService(name) if name.trim().eq_ignore_ascii_case(service))
+    });
+    let mut port_args: Vec<String> = Vec::new();
+    let mut has_port_rule = false;
+    if let Some(svc) = lookup_service(service) {
+        for &spec in svc.ufw_ports {
+            for rule in current_rules {
+                if firewalld_port_rule_matches_spec(rule, spec) {
+                    has_port_rule = true;
+                    if let RuleKind::FirewalldPort(port_spec) = &rule.kind {
+                        let arg = format!("--remove-port={}", port_spec.trim());
+                        if !port_args.contains(&arg) {
+                            port_args.push(arg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut args = Vec::new();
+    if has_service_rule || !has_port_rule {
+        args.push(format!("--remove-service={}", service));
+    }
+    args.extend(port_args);
+    args
+}
+
+/// Build the `firewall-cmd` commands needed to apply a batch of service
+/// additions/removals. `firewall-cmd` rejects mixing `--remove-service`,
+/// `--remove-port` and `--add-service` in a single invocation, so every
+/// distinct action option gets its own `--permanent` command, followed by one
+/// `--reload` when anything changed.
+pub fn firewalld_service_batch_commands(
+    add: &[&str],
+    remove: &[&str],
+    current_rules: &[Rule],
+) -> Vec<Vec<String>> {
+    let mut remove_services: Vec<String> = Vec::new();
+    let mut remove_ports: Vec<String> = Vec::new();
+    for name in remove {
+        for arg in firewalld_remove_args_for_service(name, current_rules) {
+            if arg.starts_with("--remove-port=") {
+                if !remove_ports.contains(&arg) {
+                    remove_ports.push(arg);
+                }
+            } else if !remove_services.contains(&arg) {
+                remove_services.push(arg);
+            }
+        }
+    }
+    let mut add_services: Vec<String> = Vec::new();
+    for name in add {
+        let arg = format!("--add-service={}", name.trim());
+        if !add_services.contains(&arg) {
+            add_services.push(arg);
+        }
+    }
+    let base = ["firewall-cmd", "--permanent"];
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    for group in [&remove_services, &remove_ports, &add_services] {
+        if group.is_empty() {
+            continue;
+        }
+        let mut argv: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+        argv.extend(group.iter().cloned());
+        commands.push(argv);
+    }
+    if !commands.is_empty() {
+        commands.push(vec!["firewall-cmd".to_string(), "--reload".to_string()]);
+    }
+    commands
+}
+
+fn apply_firewalld_services(
+    ctx: &mut Ctx,
+    add: &[&str],
+    remove: &[&str],
+    current_rules: &[Rule],
+) -> Result<()> {
+    for argv in firewalld_service_batch_commands(add, remove, current_rules) {
+        let desc = if argv.iter().any(|a| a == "--reload") {
+            "Reload firewalld".to_string()
+        } else {
+            format!(
+                "Apply firewall services in firewalld: {}",
+                argv[2..].join(" ")
+            )
+        };
+        ctx.run_cmd(&desc, &argv)?;
+    }
+    Ok(())
+}
+
+fn apply_ufw_services(ctx: &mut Ctx, add: &[&str], remove: &[&str]) -> Result<()> {
+    for name in remove {
+        if let Some(svc) = lookup_service(name) {
+            for &port in svc.ufw_ports {
+                ctx.run_cmd(
+                    &format!("Delete UFW allow {} (service {})", port, svc.name),
+                    &["ufw", "delete", "allow", port],
+                )?;
+            }
+        } else {
+            ctx.run_cmd(
+                &format!("Delete UFW allow for service {}", name),
+                &["ufw", "delete", "allow", name],
+            )?;
+        }
+    }
+    for name in add {
+        if let Some(svc) = lookup_service(name) {
+            for &port in svc.ufw_ports {
+                ctx.run_cmd(
+                    &format!("Allow {} in UFW (service {})", port, svc.name),
+                    &["ufw", "allow", port],
+                )?;
+            }
+        } else {
+            ctx.run_cmd(
+                &format!("Allow service {} in UFW", name),
+                &["ufw", "allow", name],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Apply a batch of firewall service additions/removals in one pass: the
+/// backend is resolved once, service names are validated up front and
+/// firewalld is reloaded once at the end.
+pub fn apply_services_batch(
+    ctx: &mut Ctx,
+    add: &[String],
+    remove: &[String],
+    current_rules: &[Rule],
+) -> Result<()> {
+    let add: Vec<&str> = add.iter().map(|s| s.trim()).collect();
+    let remove: Vec<&str> = remove.iter().map(|s| s.trim()).collect();
+    for name in add.iter().chain(remove.iter()) {
+        if !is_valid_service_name(name) {
+            return Err(anyhow!("invalid firewall service name '{}'", name));
+        }
+    }
+    if add.is_empty() && remove.is_empty() {
+        return Ok(());
+    }
+    let backend = backend();
+    let result: Result<()> = match backend {
+        "firewalld" => apply_firewalld_services(ctx, &add, &remove, current_rules),
+        "ufw" => apply_ufw_services(ctx, &add, &remove),
+        _ => Err(anyhow!("no supported firewall frontend found")),
+    };
+    for name in &remove {
+        audit_firewall("remove-service", name, &result, ctx.dry_run);
+    }
+    for name in &add {
+        audit_firewall("add-service", name, &result, ctx.dry_run);
+    }
+    result
+}
+
+fn add_rule_service(ctx: &mut Ctx, service: &str, from: Option<&str>) -> Result<()> {
+    let service = service.trim();
+    let from = from.map(str::trim).filter(|f| !f.is_empty());
+    if let Some(from) = from {
+        if !valid_ip(from) {
+            return Err(anyhow!("'{}' is not a valid source address", from));
+        }
+        let Some(svc) = lookup_service(service) else {
+            return Err(anyhow!(
+                "unknown firewall service '{}' for a source-restricted rule (use a port spec like 80/tcp)",
+                service
+            ));
+        };
+        let mut result = Ok(());
+        for &port_spec in svc.ufw_ports {
+            let (port, proto) = port_spec.split_once('/').unwrap_or((port_spec, "tcp"));
+            result = add_rule_port(ctx, port, proto, Some(from));
+            if result.is_err() {
+                break;
+            }
+        }
+        return result;
+    }
+    add_service(ctx, service)
+}
+
 pub fn add_rule(ctx: &mut Ctx, port: &str, proto: &str, from: Option<&str>) -> Result<()> {
+    let proto = if proto.is_empty() { "tcp" } else { proto };
+    if let Some(service) = service_target(port, proto) {
+        return add_rule_service(ctx, &service, from);
+    }
+    add_rule_port(ctx, port, proto, from)
+}
+
+fn add_rule_port(ctx: &mut Ctx, port: &str, proto: &str, from: Option<&str>) -> Result<()> {
     let proto = if proto.is_empty() { "tcp" } else { proto };
     if !valid_rule_target(port, proto) {
         return Err(anyhow!(
@@ -733,6 +1273,9 @@ pub struct RuleSpec {
     pub port: String,
     pub proto: String,
     pub from: Option<String>,
+    /// Set when the target was a named service (e.g. `http`, `dns`) instead of
+    /// a numeric port or range.
+    pub service: Option<String>,
 }
 
 pub fn valid_ip_or_cidr(text: &str) -> bool {
@@ -773,16 +1316,31 @@ pub fn parse_rule_spec(text: &str) -> Result<RuleSpec, String> {
     let Some(target) = tokens.get(idx) else {
         return Err("missing port (for example 443/tcp)".into());
     };
-    let (port, proto) = match target.split_once('/') {
-        Some((p, proto)) => (p.trim(), proto.trim()),
-        None => (*target, "tcp"),
+    let (port, proto, service) = match target.split_once('/') {
+        Some((p, proto)) => {
+            let (port, proto) = (p.trim(), proto.trim());
+            if !valid_rule_target(port, proto) {
+                return Err(format!(
+                    "invalid port '{}' or protocol '{}' (use e.g. 80/tcp, 9000:9010/udp)",
+                    port, proto
+                ));
+            }
+            (port.to_string(), proto.to_string(), None)
+        }
+        None => {
+            let port = target.trim();
+            if valid_rule_target(port, "tcp") {
+                (port.to_string(), "tcp".to_string(), None)
+            } else if is_valid_service_name(port) {
+                (port.to_string(), "tcp".to_string(), Some(port.to_string()))
+            } else {
+                return Err(format!(
+                    "invalid port or service '{}' (use e.g. http, 443/tcp, 9000:9010/udp)",
+                    port
+                ));
+            }
+        }
     };
-    if !valid_rule_target(port, proto) {
-        return Err(format!(
-            "invalid port '{}' or protocol '{}' (use e.g. 80/tcp, 9000:9010/udp)",
-            port, proto
-        ));
-    }
     idx += 1;
     let mut from = None;
     if idx < tokens.len() {
@@ -797,9 +1355,10 @@ pub fn parse_rule_spec(text: &str) -> Result<RuleSpec, String> {
     }
     Ok(RuleSpec {
         action,
-        port: port.to_string(),
-        proto: proto.to_string(),
+        port,
+        proto,
         from,
+        service,
     })
 }
 
@@ -819,6 +1378,33 @@ fn audit_firewall(action: &str, target: &str, result: &Result<()>, dry_run: bool
 
 /// Apply one parsed rule through UFW or firewalld.
 pub fn apply_rule_spec(ctx: &mut Ctx, spec: &RuleSpec) -> Result<()> {
+    if let Some(service) = &spec.service {
+        if spec.action == FwAction::Allow && spec.from.is_none() {
+            return add_service(ctx, service);
+        }
+        let Some(svc) = lookup_service(service) else {
+            return Err(anyhow!(
+                "unknown firewall service '{}' (use a port spec for that rule)",
+                service
+            ));
+        };
+        let mut result = Ok(());
+        for &port_spec in svc.ufw_ports {
+            let (port, proto) = port_spec.split_once('/').unwrap_or((port_spec, "tcp"));
+            let expanded = RuleSpec {
+                action: spec.action,
+                port: port.to_string(),
+                proto: proto.to_string(),
+                from: spec.from.clone(),
+                service: None,
+            };
+            result = apply_rule_spec(ctx, &expanded);
+            if result.is_err() {
+                break;
+            }
+        }
+        return result;
+    }
     let target = format!(
         "{} {}/{}{}",
         spec.action.word(),
@@ -1682,5 +2268,243 @@ public (active)
             log.contains("sysctl -w net.ipv6.icmp.echo_ignore_all=1"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn service_catalog_lookup_and_validation() {
+        let http = lookup_service("http").expect("http service");
+        assert_eq!(http.name, "http");
+        assert_eq!(http.ufw_ports, &["80/tcp"]);
+        assert_eq!(lookup_service(" HTTPS ").expect("https").name, "https");
+        assert_eq!(
+            lookup_service("wireguard").expect("wireguard").ufw_ports,
+            &["51820/udp"]
+        );
+        assert!(lookup_service("no-such-service").is_none());
+        for name in [
+            "http",
+            "https",
+            "ssh",
+            "dns",
+            "smtp",
+            "smtps",
+            "submission",
+            "imap",
+            "imaps",
+            "mysql",
+            "postgresql",
+            "redis",
+            "wireguard",
+            "cockpit",
+            "ntp",
+            "ftp",
+            "rsyncd",
+        ] {
+            assert!(SERVICES.iter().any(|s| s.name == name), "missing {name}");
+        }
+        assert!(is_valid_service_name("http"));
+        assert!(is_valid_service_name("my-service_2"));
+        assert!(!is_valid_service_name(""));
+        assert!(!is_valid_service_name("-bad"));
+        assert!(!is_valid_service_name("bad name"));
+        assert!(!is_valid_service_name("bad/name"));
+        assert!(!is_valid_service_name("bad:name"));
+        assert!(!is_valid_service_name(&"a".repeat(70)));
+        assert!(!is_valid_service_name("99999"));
+        assert!(!is_valid_service_name("0"));
+        assert!(!is_valid_service_name("9000-8000"));
+    }
+
+    #[test]
+    fn firewalld_remove_args_for_service_handles_service_and_port_rules() {
+        let svc_rule = Rule {
+            num: 1,
+            to: "http (service)".into(),
+            action: "ALLOW (firewalld)".into(),
+            from: "anywhere".into(),
+            kind: RuleKind::FirewalldService("http".into()),
+        };
+        assert_eq!(
+            firewalld_remove_args_for_service("http", std::slice::from_ref(&svc_rule)),
+            vec!["--remove-service=http".to_string()]
+        );
+
+        let port_rule = Rule {
+            num: 2,
+            to: "80/tcp".into(),
+            action: "ALLOW (firewalld)".into(),
+            from: "anywhere".into(),
+            kind: RuleKind::FirewalldPort("80/tcp".into()),
+        };
+        assert_eq!(
+            firewalld_remove_args_for_service("http", std::slice::from_ref(&port_rule)),
+            vec!["--remove-port=80/tcp".to_string()]
+        );
+
+        // Both a service rule and the backing port rule must be removed so
+        // unchecking the service actually closes the port.
+        assert_eq!(
+            firewalld_remove_args_for_service("http", &[svc_rule, port_rule]),
+            vec![
+                "--remove-service=http".to_string(),
+                "--remove-port=80/tcp".to_string()
+            ]
+        );
+
+        // Unknown services without a matching rule still remove the service.
+        assert_eq!(
+            firewalld_remove_args_for_service("custom", &[]),
+            vec!["--remove-service=custom".to_string()]
+        );
+    }
+
+    #[test]
+    fn firewalld_service_batch_commands_never_mix_action_flags() {
+        let svc_rule = Rule {
+            num: 1,
+            to: "http (service)".into(),
+            action: "ALLOW (firewalld)".into(),
+            from: "anywhere".into(),
+            kind: RuleKind::FirewalldService("http".into()),
+        };
+        let port_rule = Rule {
+            num: 2,
+            to: "80/tcp".into(),
+            action: "ALLOW (firewalld)".into(),
+            from: "anywhere".into(),
+            kind: RuleKind::FirewalldPort("80/tcp".into()),
+        };
+        let commands =
+            firewalld_service_batch_commands(&["https", "dns"], &["http"], &[svc_rule, port_rule]);
+        assert_eq!(
+            commands,
+            vec![
+                vec![
+                    "firewall-cmd".to_string(),
+                    "--permanent".to_string(),
+                    "--remove-service=http".to_string()
+                ],
+                vec![
+                    "firewall-cmd".to_string(),
+                    "--permanent".to_string(),
+                    "--remove-port=80/tcp".to_string()
+                ],
+                vec![
+                    "firewall-cmd".to_string(),
+                    "--permanent".to_string(),
+                    "--add-service=https".to_string(),
+                    "--add-service=dns".to_string()
+                ],
+                vec!["firewall-cmd".to_string(), "--reload".to_string()],
+            ]
+        );
+        assert_eq!(commands.len(), 4);
+        // Each permanent command carries exactly one action kind.
+        for cmd in commands.iter().take(3) {
+            let removes_service = cmd.iter().any(|a| a.starts_with("--remove-service="));
+            let removes_port = cmd.iter().any(|a| a.starts_with("--remove-port="));
+            let adds_service = cmd.iter().any(|a| a.starts_with("--add-service="));
+            let kinds = [removes_service, removes_port, adds_service]
+                .iter()
+                .filter(|k| **k)
+                .count();
+            assert_eq!(kinds, 1, "mixed action flags in {cmd:?}");
+        }
+        // An empty batch produces no commands at all.
+        assert!(firewalld_service_batch_commands(&[], &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn active_services_detects_firewalld_and_ufw_rules() {
+        let fw_rules = parse_firewalld(
+            "80/tcp 9000/tcp",
+            "ssh postgresql",
+            "rule family=\"ipv4\" source address=\"203.0.113.9\" drop",
+        );
+        let active = active_services(&fw_rules);
+        assert!(active.contains("http"));
+        assert!(active.contains("ssh"));
+        assert!(active.contains("postgresql"));
+        assert!(!active.contains("https"));
+        assert!(!active.contains("dns"));
+
+        let ufw_rules = parse_numbered(
+            "[ 1] 443/tcp                   ALLOW IN    Anywhere\n[ 2] 53/udp                    ALLOW IN    Anywhere\n[ 3] 8080/tcp                  DENY IN     Anywhere\n[ 4] 3306/tcp                  ALLOW IN    203.0.113.5\n",
+        );
+        let active = active_services(&ufw_rules);
+        assert!(active.contains("https"));
+        assert!(active.contains("dns"));
+        // Source-restricted rules (mysql only allowed from 203.0.113.5) are not
+        // globally active.
+        assert!(!active.contains("mysql"));
+        assert!(!active.contains("http"));
+        assert!(!active.contains("wireguard"));
+
+        let prefixed = Rule {
+            num: 1,
+            to: "service:redis".into(),
+            action: "ALLOW (firewalld)".into(),
+            from: "anywhere".into(),
+            kind: RuleKind::FirewalldService("redis".into()),
+        };
+        assert!(rule_matches_service(
+            &prefixed,
+            lookup_service("redis").unwrap()
+        ));
+        let named = Rule {
+            num: 2,
+            to: "cockpit".into(),
+            action: "ALLOW (firewalld)".into(),
+            from: "anywhere".into(),
+            kind: RuleKind::FirewalldPort("cockpit".into()),
+        };
+        assert!(rule_matches_service(
+            &named,
+            lookup_service("cockpit").unwrap()
+        ));
+        // Deny rules never mark a service active.
+        let denied = Rule {
+            num: 3,
+            to: "80/tcp".into(),
+            action: "DENY IN".into(),
+            from: "Anywhere".into(),
+            kind: RuleKind::Ufw,
+        };
+        assert!(!rule_matches_service(
+            &denied,
+            lookup_service("http").unwrap()
+        ));
+    }
+
+    #[test]
+    fn rule_spec_and_add_rule_accept_and_validate_named_services() {
+        let http = parse_rule_spec("http").unwrap();
+        assert_eq!(http.action, FwAction::Allow);
+        assert_eq!(http.service.as_deref(), Some("http"));
+        let deny = parse_rule_spec("deny dns").unwrap();
+        assert_eq!(deny.action, FwAction::Deny);
+        assert_eq!(deny.service.as_deref(), Some("dns"));
+        let src = parse_rule_spec("postgresql from 10.0.0.0/24").unwrap();
+        assert_eq!(src.service.as_deref(), Some("postgresql"));
+        assert_eq!(src.from.as_deref(), Some("10.0.0.0/24"));
+        let port = parse_rule_spec("443/tcp").unwrap();
+        assert!(port.service.is_none());
+        assert!(parse_rule_spec("bad/name").is_err());
+
+        let mut ctx = Ctx::new(crate::config::Settings::default(), false, true, false);
+        let err = add_rule(&mut ctx, "bad name!", "tcp", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid firewall port"), "{err}");
+        // A named service validates the source before touching any backend.
+        let err = add_rule(&mut ctx, "http", "tcp", Some("not-an-ip"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a valid source address"), "{err}");
+        // A source-restricted rule with an unknown service is refused.
+        let err = add_rule(&mut ctx, "unknown-svc", "tcp", Some("203.0.113.5"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown firewall service"), "{err}");
     }
 }
