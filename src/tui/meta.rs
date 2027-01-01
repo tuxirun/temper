@@ -690,15 +690,6 @@ pub const GROUPS: &[GroupMeta] = &[
     ),
     g(
         "packages",
-        "packages_lsd",
-        "lsd",
-        None,
-        None,
-        None,
-        "Custom lsd configuration when lsd is installed.",
-    ),
-    g(
-        "packages",
         "packages_aliases",
         "Aliases",
         Some("install_aliases"),
@@ -1297,16 +1288,6 @@ pub const METAS: &[SettingMeta] = &[
         "Extra packages appended to the essentials list.",
         TEXT,
         "Space/comma-separated package names",
-    ),
-    m(
-        "lsd_custom_config",
-        "TEMPER_LSD_CUSTOM_CONFIG",
-        "packages",
-        "packages_lsd",
-        "Custom lsd config",
-        "Deploy temper's default config.yaml when lsd is selected in Packages",
-        BOOL,
-        "1/0",
     ),
     m(
         "install_aliases",
@@ -2332,6 +2313,11 @@ pub fn default_value(meta: &SettingMeta) -> String {
 pub fn setting_is_dirty(current: &Settings, baseline: &Settings, key: &str) -> bool {
     let cur = current.get(key);
     let base = baseline.get(key);
+    if key == "packages"
+        && is_truthy(&current.lsd_custom_config) != is_truthy(&baseline.lsd_custom_config)
+    {
+        return true;
+    }
     if let Some(meta) = setting_meta_by_key(key) {
         if matches!(meta.kind, SettingKind::Bool) {
             return is_truthy(cur) != is_truthy(base);
@@ -2436,19 +2422,7 @@ fn field_matches(settings: &Settings, field: &str, allowed: &[&str]) -> bool {
     allowed.iter().any(|a| value == a.to_ascii_lowercase())
 }
 
-fn lsd_requested(settings: &Settings) -> bool {
-    let selected = crate::pkglist::parse_selected(&settings.packages);
-    let in_extra = settings
-        .extra_packages
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .any(|token| token.trim() == "lsd");
-    selected.contains("lsd") || in_extra || is_truthy(&settings.install_lsd)
-}
-
 fn group_show_if(settings: &Settings, group: &GroupMeta) -> bool {
-    if group.id == "packages_lsd" {
-        return lsd_requested(settings);
-    }
     match group.show_if {
         Some((field, allowed)) => field_matches(settings, field, allowed),
         None => true,
@@ -2805,7 +2779,12 @@ mod tests {
     fn metadata_covers_every_setting() {
         // Parsed silently for backward compatibility with older configs and
         // presets; intentionally absent from the Setup tree.
-        const LEGACY_SILENT: [&str; 3] = ["install_lsd", "lsd_version", "lsd_config_path"];
+        const LEGACY_SILENT: [&str; 4] = [
+            "install_lsd",
+            "lsd_version",
+            "lsd_config_path",
+            "lsd_custom_config",
+        ];
         let defaults = Settings::default();
         for (env, field, _) in defaults.list_fields() {
             if LEGACY_SILENT.contains(&field) {

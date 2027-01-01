@@ -2758,16 +2758,27 @@ fn render_packages(
                 let installed_n = group
                     .items
                     .iter()
-                    .filter(|i| modal.installed.contains(i.name))
-                    .count();
+                    .filter(|item| modal.installed.contains(item.name))
+                    .map(|item| crate::pkglist::stored_package_name(item.name))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len();
                 let pending_n = group
                     .items
                     .iter()
-                    .filter(|i| {
-                        modal.selected.contains(i.name) && !modal.installed.contains(i.name)
+                    .filter(|item| {
+                        modal.selected.contains(item.name) && !modal.installed.contains(item.name)
                     })
-                    .count();
-                let all_on = group.items.iter().all(|i| modal.selected.contains(i.name));
+                    .map(|item| crate::pkglist::stored_package_name(item.name))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len();
+                let max_selectable = group.items.len()
+                    - usize::from(
+                        group
+                            .items
+                            .iter()
+                            .any(|item| item.name == crate::pkglist::LSD_WITH_CONFIG),
+                    );
+                let all_on = group.all_selected(&modal.selected);
                 let mark = if all_on {
                     g.box_checked()
                 } else {
@@ -2776,17 +2787,12 @@ fn render_packages(
                 let counts = if pending_n > 0 {
                     format!(
                         "({}/{} selected, {} installed, {} to install)",
-                        selected_n,
-                        group.items.len(),
-                        installed_n,
-                        pending_n
+                        selected_n, max_selectable, installed_n, pending_n
                     )
                 } else {
                     format!(
                         "({}/{} selected, {} installed)",
-                        selected_n,
-                        group.items.len(),
-                        installed_n
+                        selected_n, max_selectable, installed_n
                     )
                 };
                 (
@@ -2832,7 +2838,14 @@ fn render_packages(
                 let spans = vec![
                     Span::styled(format!("  {} ", connector), connector_style),
                     Span::styled(mark.to_string(), mark_style),
-                    Span::styled(format!(" {:<16} {}", item.name, item.label), label_style),
+                    Span::styled(
+                        format!(
+                            " {:<20} {}",
+                            crate::pkglist::item_display_name(item),
+                            item.label
+                        ),
+                        label_style,
+                    ),
                     Span::styled(badge.to_string(), badge_style),
                 ];
                 lines.push(truncate_spans(spans, inner_w));

@@ -110,7 +110,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 pub fn essential_package_lists(settings: &Settings) -> (Vec<String>, Vec<String>) {
     let mut required: Vec<String> = Vec::new();
     let mut optional: Vec<String> = Vec::new();
-    for item in crate::pkglist::parse_selected(&settings.packages) {
+    for item in
+        crate::pkglist::normalize_selected(&crate::pkglist::parse_selected(&settings.packages))
+    {
         if item == "lsd" || item == "gh" {
             continue;
         }
@@ -121,7 +123,7 @@ pub fn essential_package_lists(settings: &Settings) -> (Vec<String>, Vec<String>
         }
     }
     for item in settings.extra_packages.replace(',', " ").split_whitespace() {
-        let item = item.trim();
+        let item = crate::pkglist::stored_package_name(item.trim());
         if item.is_empty() || item == "lsd" || item == "gh" {
             continue;
         }
@@ -419,13 +421,18 @@ fn install_lsd_from_github(ctx: &mut Ctx, tag: &str) -> Result<()> {
 /// lsd is requested through the package checklist, with the legacy
 /// TEMPER_INSTALL_LSD flag still honoured for older configs/presets.
 fn lsd_requested(ctx: &Ctx) -> bool {
-    let selected = crate::pkglist::parse_selected(&ctx.settings.packages);
+    let selected =
+        crate::pkglist::normalize_selected(&crate::pkglist::parse_selected(&ctx.settings.packages));
     let in_extra = ctx
         .settings
         .extra_packages
         .split(|c: char| c == ',' || c.is_whitespace())
-        .any(|token| token.trim() == "lsd");
+        .any(|token| crate::pkglist::stored_package_name(token.trim()) == "lsd");
     selected.contains("lsd") || in_extra || is_truthy(&ctx.settings.install_lsd)
+}
+
+fn lsd_config_requested(ctx: &Ctx) -> bool {
+    lsd_requested(ctx) && is_truthy(&ctx.settings.lsd_custom_config)
 }
 
 fn install_lsd(ctx: &mut Ctx) -> Result<()> {
@@ -441,8 +448,16 @@ fn install_lsd(ctx: &mut Ctx) -> Result<()> {
                     .to_string()
             })
             .unwrap_or_default();
-        ctx.log.ok(&format!("lsd already installed: {}", ver));
-        return Ok(());
+        if !is_truthy(&ctx.settings.lsd_custom_config) || lsd_supports_shared_config(ctx) {
+            ctx.log.ok(&format!("lsd already installed: {}", ver));
+            return Ok(());
+        }
+        ctx.log.warn(&format!(
+            "Installed lsd ({}) cannot parse the shared config; installing the official SHA-256-verified release binary in /usr/local/bin instead",
+            ver
+        ));
+        let version = ctx.settings.lsd_version.clone();
+        return install_lsd_from_github(ctx, &version);
     }
     if ctx.dry_run {
         ctx.log.info(
@@ -455,7 +470,7 @@ fn install_lsd(ctx: &mut Ctx) -> Result<()> {
         && pm_install(ctx, &["lsd".to_string()]).is_ok()
         && crate::sys::cmd::have("lsd");
     if native {
-        if lsd_supports_shared_config(ctx) {
+        if !is_truthy(&ctx.settings.lsd_custom_config) || lsd_supports_shared_config(ctx) {
             ctx.log.ok("Installed lsd from native repositories");
             return Ok(());
         }
@@ -536,38 +551,23 @@ fn lsd_ensure_user_symlink(ctx: &mut Ctx, user: &str, home: &str) {
 }
 
 fn deploy_lsd_config(ctx: &mut Ctx) {
-    let target = if ctx.settings.lsd_config_path.trim().is_empty() {
+    let legacy_target = if ctx.settings.lsd_config_path.trim().is_empty() {
         LSD_CONFIG_CANONICAL.to_string()
     } else {
         ctx.settings.lsd_config_path.clone()
     };
     let canonical = LSD_CONFIG_CANONICAL;
     ctx.write_config_file(canonical, 0o644, LSD_CONFIG_CONTENT);
-    ctx.write_config_file("/etc/xdg/lsd/config.yaml", 0o644, LSD_CONFIG_CONTENT);
-    if target != canonical && target != "/etc/xdg/lsd/config.yaml" {
-        ctx.write_config_file(&target, 0o644, LSD_CONFIG_CONTENT);
+    if legacy_target != canonical && legacy_target != "/etc/xdg/lsd/config.yaml" {
+        ctx.write_config_file(&legacy_target, 0o644, LSD_CONFIG_CONTENT);
     }
     lsd_ensure_user_symlink(ctx, "root", "/root");
-
-    let skel_link = "/etc/skel/.config/lsd/config.yaml";
-    if ctx.dry_run {
-        ctx.log.info(&format!(
-            "[dry-run] would link {} -> {}",
-            skel_link, canonical
-        ));
-    } else {
-        if Path::new(skel_link).exists() || fs::symlink_metadata(skel_link).is_ok() {
-            ctx.backup_file(skel_link);
-            let _ = fs::remove_file(skel_link);
-        }
-        let _ = fs::create_dir_all("/etc/skel/.config/lsd");
-        let _ = crate::sys::files::symlink_force(Path::new(canonical), Path::new(skel_link));
-        ctx.record_created_path(skel_link);
-    }
+    lsd_ensure_user_symlink(ctx, "root", "/etc/skel");
 
     let target = ctx.target_user().clone();
     if !target.is_root && target.exists {
-        ctx.write_user_config_file(".config/lsd/config.yaml", 0o644, LSD_CONFIG_CONTENT);
+        let home = ctx.target_home().to_string_lossy().into_owned();
+        lsd_ensure_user_symlink(ctx, &target.name, &home);
     }
 
     if !ctx.dry_run && crate::sys::cmd::have("lsd") {
@@ -659,7 +659,7 @@ pub fn run(ctx: &mut Ctx) -> Result<()> {
     if lsd_requested(ctx) {
         match install_lsd(ctx) {
             Ok(()) => {
-                if crate::sys::cmd::have("lsd") && is_truthy(&ctx.settings.lsd_custom_config) {
+                if crate::sys::cmd::have("lsd") && lsd_config_requested(ctx) {
                     deploy_lsd_config(ctx);
                 } else {
                     ctx.log.info(
@@ -805,13 +805,20 @@ mod tests {
     #[test]
     fn essential_package_lists_exclude_lsd_and_gh() {
         let settings = Settings {
-            packages: "curl,lsd,btop,jq,gh".into(),
+            packages: format!("curl,lsd,{},btop,jq,gh", crate::pkglist::LSD_WITH_CONFIG),
             extra_packages: "tmux lsd gh".into(),
             ..Default::default()
         };
         let (required, optional) = essential_package_lists(&settings);
         assert!(!required.iter().any(|p| p == "lsd"), "{:?}", required);
         assert!(!required.iter().any(|p| p == "gh"), "{:?}", required);
+        assert!(
+            !required
+                .iter()
+                .any(|p| p == crate::pkglist::LSD_WITH_CONFIG),
+            "{:?}",
+            required
+        );
         assert!(required.contains(&"curl".to_string()));
         assert!(required.contains(&"jq".to_string()));
         assert!(required.contains(&"tmux".to_string()));
@@ -829,6 +836,71 @@ mod tests {
         let no_lsd_ctx = Ctx::new(no_lsd, false, true, false);
         assert!(!lsd_requested(&no_lsd_ctx));
         assert!(!gh_requested(&no_lsd_ctx));
+    }
+
+    #[test]
+    fn lsd_config_requires_requested_lsd_and_enabled_setting() {
+        let selected_without_config = Settings {
+            packages: "lsd".into(),
+            extra_packages: String::new(),
+            install_lsd: "0".into(),
+            lsd_custom_config: "0".into(),
+            ..Default::default()
+        };
+        let ctx = Ctx::new(selected_without_config, false, true, false);
+        assert!(lsd_requested(&ctx));
+        assert!(!lsd_config_requested(&ctx));
+
+        let virtual_with_config = Settings {
+            packages: format!("curl,{}", crate::pkglist::LSD_WITH_CONFIG),
+            extra_packages: String::new(),
+            install_lsd: "0".into(),
+            lsd_custom_config: "1".into(),
+            ..Default::default()
+        };
+        let ctx = Ctx::new(virtual_with_config, false, true, false);
+        assert!(lsd_requested(&ctx));
+        assert!(lsd_config_requested(&ctx));
+
+        let no_lsd = Settings {
+            packages: "curl".into(),
+            extra_packages: String::new(),
+            install_lsd: "0".into(),
+            lsd_custom_config: "1".into(),
+            ..Default::default()
+        };
+        let ctx = Ctx::new(no_lsd.clone(), false, true, false);
+        assert!(!lsd_requested(&ctx));
+        assert!(!lsd_config_requested(&ctx));
+
+        let legacy = Settings {
+            install_lsd: "1".into(),
+            ..no_lsd
+        };
+        let ctx = Ctx::new(legacy, false, true, false);
+        assert!(lsd_requested(&ctx));
+        assert!(lsd_config_requested(&ctx));
+    }
+
+    #[test]
+    fn lsd_config_deploy_is_canonical_and_symlinked_without_xdg_copy() {
+        let mut ctx = Ctx::new(
+            Settings {
+                lsd_config_path: LSD_CONFIG_CANONICAL.into(),
+                ..Default::default()
+            },
+            false,
+            true,
+            false,
+        );
+        deploy_lsd_config(&mut ctx);
+        let log =
+            std::fs::read_to_string(ctx.log_file_path().expect("dry-run log")).unwrap_or_default();
+        assert!(log.contains(LSD_CONFIG_CANONICAL), "{log}");
+        assert!(log.contains("mode 0644"), "{log}");
+        assert!(log.contains("/root/.config/lsd/config.yaml"), "{log}");
+        assert!(log.contains("/etc/skel/.config/lsd/config.yaml"), "{log}");
+        assert!(!log.contains("/etc/xdg/lsd/config.yaml"), "{log}");
     }
 
     #[test]
@@ -915,7 +987,16 @@ mod tests {
         assert!(ALIASES_CONTENT.contains("alias l='ls -l'"));
         assert!(ALIASES_CONTENT.contains("alias ports=\"${_temper_sudo}"));
         assert!(ALIASES_CONTENT.contains("unset _temper_sudo"));
+        assert!(ALIASES_CONTENT.contains("[ -r /etc/lsd/config.yaml ]"));
         assert!(LSD_CONFIG_CONTENT.contains("icons:"));
+        for removed_key in ["literal:", "truncate-owner:"] {
+            assert!(
+                !LSD_CONFIG_CONTENT
+                    .lines()
+                    .any(|line| line.trim_start().starts_with(removed_key)),
+                "shared lsd config still contains {removed_key}"
+            );
+        }
     }
 
     #[test]

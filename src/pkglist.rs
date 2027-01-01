@@ -9,6 +9,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
+/// Virtual checklist choice for `lsd` plus temper's shared configuration.
+/// It is never serialized into TEMPER_PACKAGES or passed to a package manager.
+pub const LSD_WITH_CONFIG: &str = "lsd+config";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackageItem {
     pub name: &'static str,
@@ -28,8 +32,21 @@ impl PackageGroup {
     pub fn selected_count(&self, selected: &BTreeSet<String>) -> usize {
         self.items
             .iter()
-            .filter(|i| selected.contains(i.name))
-            .count()
+            .filter(|item| selected.contains(item.name))
+            .map(|item| stored_package_name(item.name))
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// The lsd pair is mutually exclusive: "all" means every regular item plus
+    /// `lsd + default config`, never both lsd rows.
+    pub fn all_selected(&self, selected: &BTreeSet<String>) -> bool {
+        let has_lsd_pair = self.items.iter().any(|i| i.name == LSD_WITH_CONFIG);
+        self.items
+            .iter()
+            .filter(|item| !(has_lsd_pair && item.name == "lsd"))
+            .all(|item| selected.contains(item.name))
+            && (!has_lsd_pair || (selected.contains(LSD_WITH_CONFIG) && !selected.contains("lsd")))
     }
 }
 
@@ -181,7 +198,13 @@ pub const GROUPS: &[PackageGroup] = &[
             },
             PackageItem {
                 name: "lsd",
-                label: "Modern ls replacement",
+                label: "lsd (package only)",
+                binary: "lsd",
+                default: false,
+            },
+            PackageItem {
+                name: LSD_WITH_CONFIG,
+                label: "Modern ls replacement + default config",
                 binary: "lsd",
                 default: true,
             },
@@ -241,18 +264,45 @@ pub fn all_items() -> Vec<&'static PackageItem> {
     GROUPS.iter().flat_map(|g| g.items.iter()).collect()
 }
 
+/// The real distro package represented by a checklist row.
+pub fn stored_package_name(name: &str) -> &str {
+    if name == LSD_WITH_CONFIG {
+        "lsd"
+    } else {
+        name
+    }
+}
+
+/// Convert UI-only choices to real package names and remove duplicates.
+pub fn normalize_selected(selected: &BTreeSet<String>) -> BTreeSet<String> {
+    selected
+        .iter()
+        .map(|name| stored_package_name(name).to_string())
+        .collect()
+}
+
+pub fn item_display_name(item: &PackageItem) -> &str {
+    if item.name == LSD_WITH_CONFIG {
+        "lsd + default config"
+    } else {
+        item.name
+    }
+}
+
 /// Comma-separated default selection built from the `default` flags in
-/// display order.
+/// display order. Virtual UI choices are always mapped to real packages.
 pub fn default_packages_csv() -> &'static str {
     static DEFAULTS: OnceLock<String> = OnceLock::new();
     DEFAULTS
         .get_or_init(|| {
-            all_items()
-                .into_iter()
-                .filter(|i| i.default)
-                .map(|i| i.name)
-                .collect::<Vec<_>>()
-                .join(",")
+            let mut names: Vec<&str> = Vec::new();
+            for item in all_items().into_iter().filter(|i| i.default) {
+                let name = stored_package_name(item.name);
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names.join(",")
         })
         .as_str()
 }
@@ -275,12 +325,16 @@ pub fn sync_to_csv(selected: &BTreeSet<String>, original: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for item in all_items() {
         if selected.contains(item.name) {
-            out.push(item.name.to_string());
+            let name = stored_package_name(item.name).to_string();
+            if !out.contains(&name) {
+                out.push(name);
+            }
         }
     }
     for token in original.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        if !is_known(token) && selected.contains(token) && !out.iter().any(|o| o == token) {
-            out.push(token.to_string());
+        let stored = stored_package_name(token);
+        if !is_known(token) && selected.contains(token) && !out.iter().any(|o| o == stored) {
+            out.push(stored.to_string());
         }
     }
     out.join(",")
@@ -301,6 +355,10 @@ fn ca_certificates_installed(
 
 fn bash_completion_installed(debian_hook: bool, legacy_hook: bool) -> bool {
     debian_hook || legacy_hook
+}
+
+fn lsd_with_config_installed(lsd_available: bool, config_exists: bool) -> bool {
+    lsd_available && config_exists
 }
 
 /// Whether a checklist item is present on this host without spawning a
@@ -336,6 +394,9 @@ pub fn item_installed(item: &PackageItem) -> bool {
         "tuned" => have_any(&["tuned-adm", "/usr/bin/tuned-adm", "/usr/sbin/tuned-adm"]),
         "smartmontools" => have_any(&["smartctl", "/usr/bin/smartctl", "/usr/sbin/smartctl"]),
         "gh" => have_any(&["gh", "/usr/bin/gh", "/usr/local/bin/gh"]),
+        LSD_WITH_CONFIG => {
+            lsd_with_config_installed(have("lsd"), Path::new("/etc/lsd/config.yaml").is_file())
+        }
         _ => have(item.binary),
     }
 }
@@ -343,9 +404,10 @@ pub fn item_installed(item: &PackageItem) -> bool {
 /// Which of the known packages have their binary on PATH right now.
 #[allow(dead_code)]
 pub fn installed_known(selected: &BTreeSet<String>) -> BTreeSet<String> {
+    let selected = normalize_selected(selected);
     let mut out = BTreeSet::new();
     for item in all_items() {
-        if selected.contains(item.name) && item_installed(item) {
+        if item.name != LSD_WITH_CONFIG && selected.contains(item.name) && item_installed(item) {
             out.insert(item.name.to_string());
         }
     }
@@ -355,9 +417,10 @@ pub fn installed_known(selected: &BTreeSet<String>) -> BTreeSet<String> {
 /// Number of known packages currently installed, for the Setup summary line.
 #[allow(dead_code)]
 pub fn installed_count(selected: &BTreeSet<String>) -> usize {
+    let selected = normalize_selected(selected);
     all_items()
         .iter()
-        .filter(|i| selected.contains(i.name) && item_installed(i))
+        .filter(|i| i.name != LSD_WITH_CONFIG && selected.contains(i.name) && item_installed(i))
         .count()
 }
 
@@ -379,7 +442,7 @@ mod tests {
         let flagged: BTreeSet<String> = all_items()
             .into_iter()
             .filter(|i| i.default)
-            .map(|i| i.name.to_string())
+            .map(|i| stored_package_name(i.name).to_string())
             .collect();
         assert_eq!(flagged, selected);
         // The compiled Settings default matches the flagged list.
@@ -390,16 +453,78 @@ mod tests {
     }
 
     #[test]
-    fn lsd_is_a_regular_checklist_item() {
-        let item = all_items()
+    fn lsd_is_a_known_checklist_item() {
+        let package = all_items()
             .into_iter()
-            .find(|i| i.name == "lsd")
+            .find(|item| item.name == "lsd")
             .expect("lsd missing from the package checklist");
-        assert_eq!(item.binary, "lsd");
-        assert_eq!(item.label, "Modern ls replacement");
-        assert!(item.default);
+        assert_eq!(package.binary, "lsd");
+        assert_eq!(package.label, "lsd (package only)");
+        assert!(!package.default);
         assert!(is_known("lsd"));
+        assert_eq!(item_display_name(package), "lsd");
+
+        let configured = all_items()
+            .into_iter()
+            .find(|item| item.name == LSD_WITH_CONFIG)
+            .expect("configured lsd missing from the package checklist");
+        assert_eq!(configured.binary, "lsd");
+        assert!(configured.default);
+        assert!(is_known(LSD_WITH_CONFIG));
+        assert_eq!(item_display_name(configured), "lsd + default config");
+
+        let defaults = parse_selected(default_packages_csv());
+        assert!(defaults.contains("lsd"));
+        assert!(!defaults.contains(LSD_WITH_CONFIG));
         assert!(parse_selected("curl,lsd").contains("lsd"));
+    }
+
+    #[test]
+    fn virtual_lsd_choice_normalizes_to_the_real_package() {
+        assert_eq!(stored_package_name(LSD_WITH_CONFIG), "lsd");
+        assert_eq!(stored_package_name("curl"), "curl");
+        let selected = parse_selected("curl,lsd+config,custom-tool");
+        assert_eq!(
+            normalize_selected(&selected),
+            parse_selected("curl,lsd,custom-tool")
+        );
+        let csv = sync_to_csv(&selected, "curl,lsd+config,custom-tool");
+        assert!(!csv.split(',').any(|name| name == LSD_WITH_CONFIG));
+        assert_eq!(csv.split(',').filter(|name| *name == "lsd").count(), 1);
+        assert!(csv.split(',').any(|name| name == "custom-tool"));
+    }
+
+    #[test]
+    fn lsd_group_all_selected_uses_only_the_configured_choice() {
+        let group = GROUPS
+            .iter()
+            .find(|group| group.title == "Shell & Editors")
+            .expect("Shell & Editors group missing");
+        let mut selected: BTreeSet<String> = group
+            .items
+            .iter()
+            .map(|item| item.name.to_string())
+            .collect();
+        assert_eq!(group.selected_count(&selected), group.items.len() - 1);
+        assert!(!group.all_selected(&selected));
+
+        selected.remove("lsd");
+        assert!(group.all_selected(&selected));
+        selected.remove("nano");
+        assert!(!group.all_selected(&selected));
+
+        selected.insert("nano".into());
+        selected.remove(LSD_WITH_CONFIG);
+        selected.insert("lsd".into());
+        assert!(!group.all_selected(&selected));
+    }
+
+    #[test]
+    fn lsd_with_config_requires_binary_and_canonical_config() {
+        assert!(lsd_with_config_installed(true, true));
+        assert!(!lsd_with_config_installed(true, false));
+        assert!(!lsd_with_config_installed(false, true));
+        assert!(!lsd_with_config_installed(false, false));
     }
 
     #[test]

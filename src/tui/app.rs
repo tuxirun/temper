@@ -730,13 +730,25 @@ pub struct PackagesModal {
 }
 
 impl PackagesModal {
-    pub fn open(packages_csv: &str) -> Self {
+    pub fn open(packages_csv: &str, lsd_custom_config: &str) -> Self {
         let all = crate::pkglist::parse_selected(packages_csv);
-        let selected = all
+        let mut selected: BTreeSet<String> = all
             .iter()
             .filter(|p| crate::pkglist::is_known(p))
             .cloned()
             .collect();
+        if all.contains("lsd") || all.contains(crate::pkglist::LSD_WITH_CONFIG) {
+            selected.remove("lsd");
+            selected.remove(crate::pkglist::LSD_WITH_CONFIG);
+            selected.insert(
+                if is_truthy(lsd_custom_config) {
+                    crate::pkglist::LSD_WITH_CONFIG
+                } else {
+                    "lsd"
+                }
+                .to_string(),
+            );
+        }
         let custom = all
             .iter()
             .filter(|p| !crate::pkglist::is_known(p))
@@ -785,13 +797,38 @@ impl PackagesModal {
         }
     }
 
+    fn set_item_selected(&mut self, name: &str, on: bool) {
+        if !on {
+            self.selected.remove(name);
+            return;
+        }
+        self.selected.insert(name.to_string());
+        if name == "lsd" {
+            self.selected.remove(crate::pkglist::LSD_WITH_CONFIG);
+        } else if name == crate::pkglist::LSD_WITH_CONFIG {
+            self.selected.remove("lsd");
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = Self::flat_items()
+            .iter()
+            .map(|item| item.name.to_string())
+            .collect();
+        self.selected.remove("lsd");
+    }
+
+    pub fn lsd_with_config(&self) -> bool {
+        self.selected.contains(crate::pkglist::LSD_WITH_CONFIG)
+    }
+
     pub fn activate_row(&mut self, row: PackageRow) {
         match row {
             PackageRow::Group(gi) => {
                 let Some(group) = crate::pkglist::GROUPS.get(gi) else {
                     return;
                 };
-                let all_on = group.items.iter().all(|i| self.selected.contains(i.name));
+                let all_on = group.all_selected(&self.selected);
                 for item in group.items {
                     if all_on {
                         self.selected.remove(item.name);
@@ -799,12 +836,19 @@ impl PackagesModal {
                         self.selected.insert(item.name.to_string());
                     }
                 }
+                if !all_on
+                    && group
+                        .items
+                        .iter()
+                        .any(|i| i.name == crate::pkglist::LSD_WITH_CONFIG)
+                {
+                    self.selected.remove("lsd");
+                }
             }
             PackageRow::Item(gi, ii) => {
                 if let Some(item) = crate::pkglist::GROUPS.get(gi).and_then(|g| g.items.get(ii)) {
-                    if !self.selected.remove(item.name) {
-                        self.selected.insert(item.name.to_string());
-                    }
+                    let on = !self.selected.contains(item.name);
+                    self.set_item_selected(item.name, on);
                 }
             }
             PackageRow::AddCustom => {
@@ -819,7 +863,7 @@ impl PackagesModal {
         let name = self.new_custom.value().trim().to_string();
         if !name.is_empty() {
             if crate::pkglist::is_known(&name) {
-                self.selected.insert(name);
+                self.set_item_selected(&name, true);
             } else {
                 self.custom.insert(name);
             }
@@ -833,11 +877,12 @@ impl PackagesModal {
     pub fn to_csv(&self) -> String {
         let mut out = crate::pkglist::sync_to_csv(&self.selected, "");
         for custom in &self.custom {
-            if !out.split(',').any(|t| t.trim() == custom) {
+            let stored = crate::pkglist::stored_package_name(custom);
+            if !out.split(',').any(|t| t.trim() == stored) {
                 if !out.is_empty() {
                     out.push(',');
                 }
-                out.push_str(custom);
+                out.push_str(stored);
             }
         }
         out
@@ -2603,12 +2648,16 @@ pub(crate) fn detect_module_drift_in(
     let on_host = root == Path::new("/");
     match module {
         "packages" => {
-            let selected = crate::pkglist::parse_selected(&settings.packages);
+            let selected = crate::pkglist::normalize_selected(&crate::pkglist::parse_selected(
+                &settings.packages,
+            ));
             if on_host {
                 let missing: Vec<String> = crate::pkglist::all_items()
                     .into_iter()
                     .filter(|item| {
-                        selected.contains(item.name) && !crate::pkglist::item_installed(item)
+                        item.name != crate::pkglist::LSD_WITH_CONFIG
+                            && selected.contains(item.name)
+                            && !crate::pkglist::item_installed(item)
                     })
                     .map(|item| item.name.to_string())
                     .collect();
@@ -8085,7 +8134,7 @@ impl App {
         if key.code == KeyCode::Char('P') && self.packages_sub != 2 {
             self.overlay = Some(Overlay::Packages(PackagesModal {
                 install_on_confirm: true,
-                ..PackagesModal::open(&self.settings.packages)
+                ..PackagesModal::open(&self.settings.packages, &self.settings.lsd_custom_config)
             }));
             return;
         }
@@ -10426,6 +10475,9 @@ impl App {
             let value = self.settings.get(meta.key).to_string();
             self.applied_settings.set(meta.key, value);
         }
+        if module == "packages" {
+            self.applied_settings.lsd_custom_config = self.settings.lsd_custom_config.clone();
+        }
     }
 
     /// Sync a setting that was applied externally (live menu or managed file)
@@ -10639,6 +10691,9 @@ impl App {
         for meta in meta::METAS.iter().filter(|m| m.module == module) {
             let value = defaults.get(meta.key).to_string();
             self.applied_settings.set(meta.key, value);
+        }
+        if module == "packages" {
+            self.applied_settings.lsd_custom_config = defaults.lsd_custom_config;
         }
     }
 
@@ -12557,6 +12612,7 @@ impl App {
     fn open_packages(&mut self) {
         self.overlay = Some(Overlay::Packages(PackagesModal::open(
             &self.settings.packages,
+            &self.settings.lsd_custom_config,
         )));
     }
 
@@ -16416,10 +16472,7 @@ impl App {
                         self.overlay = Some(Overlay::Packages(modal));
                     }
                     KeyCode::Char('a') => {
-                        modal.selected = PackagesModal::flat_items()
-                            .iter()
-                            .map(|i| i.name.to_string())
-                            .collect();
+                        modal.select_all();
                         self.overlay = Some(Overlay::Packages(modal));
                     }
                     KeyCode::Char('n') => {
@@ -16436,16 +16489,24 @@ impl App {
                     }
                     KeyCode::Enter => {
                         self.settings.packages = modal.to_csv();
-                        let mut install: Vec<String> = modal.selected.iter().cloned().collect();
-                        for name in &modal.custom {
-                            if !install.contains(name) {
-                                install.push(name.clone());
-                            }
-                        }
+                        self.settings.lsd_custom_config = if modal.lsd_with_config() {
+                            "1".into()
+                        } else {
+                            "0".into()
+                        };
+                        self.sync_module_selection_for("packages");
+                        self.refresh_module_drift("packages");
+                        let install: Vec<String> = self
+                            .settings
+                            .packages
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_string)
+                            .collect();
                         if modal.install_on_confirm && !install.is_empty() {
                             self.spawn_packages_action(PackagesAction::InstallMany(install));
                         } else {
-                            self.sync_module_selection_for("packages");
                             self.set_status(
                                 format!(
                                     "Saved {} package(s) to TEMPER_PACKAGES",
@@ -17432,6 +17493,7 @@ impl App {
             KeyCode::Char('P') => {
                 self.overlay = Some(Overlay::Packages(PackagesModal::open(
                     &self.settings.packages,
+                    &self.settings.lsd_custom_config,
                 )));
             }
             KeyCode::Char('r') => {
@@ -20256,7 +20318,7 @@ mod tests {
 
     #[test]
     fn packages_modal_checklist_syncs_to_csv_and_preserves_custom_entries() {
-        let mut modal = PackagesModal::open("curl,jq,custom-tool");
+        let mut modal = PackagesModal::open("curl,jq,custom-tool", "0");
         assert!(modal.selected.contains("curl"));
         assert!(modal.selected.contains("jq"));
         assert!(!modal.selected.contains("tmux"));
@@ -20279,12 +20341,17 @@ mod tests {
         assert!(csv.contains("tmux"));
         assert!(csv.contains("custom-tool"));
         assert!(!csv.contains("jq"));
-        // Select-all / select-none only touch the visible checklist.
-        modal.selected = PackagesModal::flat_items()
-            .iter()
-            .map(|i| i.name.to_string())
-            .collect();
-        assert!(modal.to_csv().contains("custom-tool"));
+        // Select-all / select-none only touch the visible checklist. The
+        // configured lsd row wins without ever serializing its virtual name.
+        modal.select_all();
+        assert!(modal.lsd_with_config());
+        assert!(!modal.selected.contains("lsd"));
+        let csv = modal.to_csv();
+        assert!(csv.contains("custom-tool"));
+        assert!(!csv
+            .split(',')
+            .any(|name| name == crate::pkglist::LSD_WITH_CONFIG));
+        assert_eq!(csv.split(',').filter(|name| *name == "lsd").count(), 1);
         modal.selected.clear();
         assert_eq!(modal.to_csv(), "custom-tool");
     }

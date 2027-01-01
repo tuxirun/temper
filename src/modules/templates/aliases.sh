@@ -13,7 +13,11 @@ if command -v sudo >/dev/null 2>&1; then
 fi
 
 if command -v lsd >/dev/null 2>&1; then
-    alias ls='lsd --config-file /etc/lsd/config.yaml'
+    if [ -r /etc/lsd/config.yaml ]; then
+        alias ls='lsd --config-file /etc/lsd/config.yaml'
+    else
+        alias ls='lsd'
+    fi
     alias l='ls -l'
     alias la='ls -la'
     alias lt='ls --tree'

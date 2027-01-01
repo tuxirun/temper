@@ -4550,7 +4550,9 @@ mod tests {
     }
 
     #[test]
-    fn setup_packages_row_is_concise_and_lsd_not_in_aliases() {
+    fn setup_packages_row_is_concise_and_lsd_config_is_picker_only() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
         let mut app = test_app();
         app.switch_section(app::Section::Setup);
         app.setup.module_idx = 2;
@@ -4566,58 +4568,99 @@ mod tests {
             text.contains("1 selected (0 installed, 1 custom)"),
             "{text}"
         );
+        app.settings.packages = "lsd+config,my-custom-tool".into();
+        let text = frame_text(&mut app, 140, 40);
+        assert!(text.contains("2 selected ("), "{text}");
+        assert!(text.contains("1 custom"), "{text}");
 
-        assert_eq!(
-            meta::setting_meta_by_key("lsd_custom_config")
-                .unwrap()
-                .group,
-            "packages_lsd"
-        );
+        assert!(meta::setting_meta_by_key("lsd_custom_config").is_none());
         let closed = std::collections::BTreeSet::new();
-        let default_rows = meta::build_tree(&app.settings, &app.settings, "packages", &closed, "");
-        assert!(
-            !default_rows.iter().any(|row| matches!(
-                row,
-                meta::TreeRow::Setting { meta, .. } if meta.key == "lsd_custom_config"
-            )),
-            "{default_rows:?}"
-        );
-
-        let mut lsd_settings = app.settings.clone();
-        lsd_settings.install_lsd = "1".into();
-        let rows = meta::build_tree(&lsd_settings, &lsd_settings, "packages", &closed, "");
-        assert!(
-            rows.iter().any(|row| matches!(
-                row,
-                meta::TreeRow::Group { group, .. } if group.id == "packages_lsd"
-            )),
-            "{rows:?}"
-        );
-        assert!(
-            rows.iter().any(|row| matches!(
-                row,
-                meta::TreeRow::Setting { meta, .. } if meta.key == "lsd_custom_config"
-            )),
-            "{rows:?}"
-        );
-        assert!(rows.iter().all(|row| !matches!(
-            row,
-            meta::TreeRow::Setting { meta, .. }
-                if meta.key == "lsd_custom_config" && meta.group != "packages_lsd"
-        )));
-
+        let mut legacy_lsd = app.settings.clone();
+        legacy_lsd.install_lsd = "1".into();
         let package_lsd = crate::config::Settings {
             packages: "lsd,curl".into(),
             ..crate::config::Settings::default()
         };
-        let rows = meta::build_tree(&package_lsd, &package_lsd, "packages", &closed, "");
-        assert!(
-            rows.iter().any(|row| matches!(
+        for settings in [&app.settings, &legacy_lsd, &package_lsd] {
+            let rows = meta::build_tree(settings, settings, "packages", &closed, "");
+            assert!(!rows.iter().any(|row| matches!(
+                row,
+                meta::TreeRow::Group { group, .. } if group.id == "packages_lsd"
+            )));
+            assert!(!rows.iter().any(|row| matches!(
                 row,
                 meta::TreeRow::Setting { meta, .. } if meta.key == "lsd_custom_config"
-            )),
-            "{rows:?}"
+            )));
+        }
+
+        app.settings.packages = "curl,lsd".into();
+        app.settings.lsd_custom_config = "1".into();
+        app.applied_settings = app.settings.clone();
+        app.selected = [false; 9];
+        let packages_idx = crate::sys::MODULE_ORDER
+            .iter()
+            .position(|module| *module == "packages")
+            .expect("packages module index");
+        assert_eq!(
+            meta::module_modified_count(&app.settings, &app.applied_settings, "packages"),
+            0
         );
+        let mut modal = app::PackagesModal::open("curl,lsd", "1");
+        assert!(modal.selected.contains(crate::pkglist::LSD_WITH_CONFIG));
+        assert!(!modal.selected.contains("lsd"));
+        assert_eq!(modal.to_csv(), "curl,lsd");
+        let regular_row = modal
+            .rows()
+            .into_iter()
+            .find(|row| {
+                matches!(
+                    row,
+                    app::PackageRow::Item(gi, ii)
+                        if crate::pkglist::GROUPS[*gi].items[*ii].name == "lsd"
+                )
+            })
+            .expect("package-only lsd row");
+        let configured_row = modal
+            .rows()
+            .into_iter()
+            .find(|row| matches!(
+                row,
+                app::PackageRow::Item(gi, ii)
+                    if crate::pkglist::GROUPS[*gi].items[*ii].name == crate::pkglist::LSD_WITH_CONFIG
+            ))
+            .expect("configured lsd row");
+
+        app.overlay = Some(app::Overlay::Packages(modal.clone()));
+        let text = frame_text(&mut app, 140, 48);
+        assert!(text.contains("lsd (package only)"), "{text}");
+        assert!(text.contains("lsd + default config"), "{text}");
+
+        modal.activate_row(regular_row);
+        assert!(modal.selected.contains("lsd"));
+        assert!(!modal.selected.contains(crate::pkglist::LSD_WITH_CONFIG));
+        app.overlay = Some(app::Overlay::Packages(modal));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.settings.lsd_custom_config, "0");
+        assert_eq!(app.settings.packages, "curl,lsd");
+        assert!(meta::module_modified_count(&app.settings, &app.applied_settings, "packages") > 0);
+        assert!(app.selected[packages_idx]);
+        assert!(app
+            .selected_modules()
+            .iter()
+            .any(|module| module == "packages"));
+
+        let mut modal =
+            app::PackagesModal::open(&app.settings.packages, &app.settings.lsd_custom_config);
+        assert!(modal.selected.contains("lsd"));
+        assert!(!modal.selected.contains(crate::pkglist::LSD_WITH_CONFIG));
+        modal.activate_row(configured_row);
+        assert!(!modal.selected.contains("lsd"));
+        assert!(modal.selected.contains(crate::pkglist::LSD_WITH_CONFIG));
+        app.overlay = Some(app::Overlay::Packages(modal));
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.settings.lsd_custom_config, "1");
+        assert_eq!(app.settings.packages, "curl,lsd");
+        assert!(!app.settings.packages.contains("lsd+config"));
     }
 
     #[test]
@@ -7715,6 +7758,7 @@ mod tests {
         app.switch_section(app::Section::Setup);
         app.overlay = Some(app::Overlay::Packages(app::PackagesModal::open(
             &app.settings.packages,
+            &app.settings.lsd_custom_config,
         )));
         let lines = frame_lines(&mut app, 120, 34);
         let legend_y = lines

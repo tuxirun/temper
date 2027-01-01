@@ -904,8 +904,20 @@ pub fn podman_compose_providers_toml(effective: &str) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
-fn profile_script() -> &'static str {
-    "# Managed by temper - point Docker-compatible CLI tools at the right Podman socket\nif [ \"$(id -u)\" -eq 0 ]; then\n    if [ -S /run/podman/podman.sock ]; then\n        export DOCKER_HOST=\"unix:///run/podman/podman.sock\"\n    fi\nelif [ -S \"/run/user/$(id -u)/podman/podman.sock\" ]; then\n    export DOCKER_HOST=\"unix:///run/user/$(id -u)/podman/podman.sock\"\nfi\n"
+const LEGACY_PODMAN_DOCKER_PROFILE: &str = "/etc/profile.d/99-temper-podman-docker.sh";
+
+fn podman_remove_legacy_docker_profile(ctx: &mut Ctx) {
+    if fs::symlink_metadata(LEGACY_PODMAN_DOCKER_PROFILE).is_err() {
+        return;
+    }
+    if ctx.dry_run {
+        ctx.log.info(&format!(
+            "[dry-run] would remove legacy {}",
+            LEGACY_PODMAN_DOCKER_PROFILE
+        ));
+    } else {
+        ctx.purge_file(LEGACY_PODMAN_DOCKER_PROFILE);
+    }
 }
 
 fn podman_configure_socket_and_user(ctx: &mut Ctx) -> Result<()> {
@@ -927,29 +939,10 @@ fn podman_configure_socket_and_user(ctx: &mut Ctx) -> Result<()> {
         return Ok(());
     }
     if ctx.is_systemd() {
-        let listed = Command::new("systemctl")
-            .args(["list-unit-files", "--no-legend", "podman.socket"])
-            .output()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|l| l.starts_with("podman.socket"))
-            })
-            .unwrap_or(false);
-        if listed {
-            if ctx
-                .run_cmd(
-                    "Enable and start podman.socket (system)",
-                    &["systemctl", "enable", "--now", "podman.socket"],
-                )
-                .is_err()
-            {
-                ctx.log.warn("Could not enable podman.socket");
-            }
-        } else {
-            ctx.log
-                .warn("podman.socket unit not found; skipping system-wide socket");
-        }
+        ctx.run_cmd(
+            "Enable and start podman.socket (system)",
+            &["systemctl", "enable", "--now", "podman.socket"],
+        )?;
     } else {
         ctx.log
             .warn("systemd is not running; podman.socket not enabled");
@@ -1009,8 +1002,8 @@ fn podman_configure_socket_and_user(ctx: &mut Ctx) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(1));
             }
             if !ok {
-                ctx.log.warn(&format!(
-                    "Could not enable user-level podman.socket for {}; it will be enabled at next login",
+                return Err(anyhow!(
+                    "Could not enable user-level podman.socket for {}",
                     linger_user
                 ));
             }
@@ -1050,27 +1043,28 @@ fn podman_configure_socket_and_user(ctx: &mut Ctx) -> Result<()> {
                     .warn("Could not create /run/docker.sock now; it will be created at boot");
             }
         }
-        ctx.write_config_file(
-            "/etc/profile.d/99-temper-podman-docker.sh",
-            0o644,
-            profile_script(),
-        );
     }
     Ok(())
+}
+
+fn podman_install_docker_package(ctx: &mut Ctx) -> Result<()> {
+    let packages = ["podman-docker".to_string()];
+    if ctx.env.os_family == "debian" {
+        pm_install_no_recommends(ctx, &packages)
+    } else {
+        pm_install(ctx, &packages)
+    }
 }
 
 fn podman_install_docker_compat(ctx: &mut Ctx) -> Result<()> {
     if !is_truthy(&ctx.settings.podman_docker_socket) {
         return Ok(());
     }
-    if ctx.env.os_family == "debian" {
-        if !pkg_is_installed(ctx, "podman-docker")
-            && pm_install_no_recommends(ctx, &["podman-docker".to_string()]).is_err()
-        {
-            ctx.log.warn("Could not install podman-docker (optional)");
-        }
-    } else {
-        let _ = pkg_install_optional(ctx, &["podman-docker".into()]);
+    if ctx.dry_run || !pkg_is_installed(ctx, "podman-docker") {
+        podman_install_docker_package(ctx)?;
+    }
+    if !ctx.dry_run && !crate::sys::cmd::have("docker") {
+        return Err(anyhow!("podman-docker did not provide the docker CLI shim"));
     }
     ctx.write_config_file("/etc/containers/nodocker", 0o644, "");
     Ok(())
@@ -1366,6 +1360,7 @@ fn podman_configure(
     ctx: &mut Ctx,
     scope: Option<crate::containers::PodmanConfigScope>,
 ) -> Result<()> {
+    podman_remove_legacy_docker_profile(ctx);
     podman_install_packages(ctx)?;
     compose_install_from_docker_repo(ctx)?;
     podman_install_docker_compat(ctx)?;
@@ -1419,10 +1414,7 @@ fn podman_configure(
         providers,
         scope.label()
     ));
-    if podman_configure_socket_and_user(ctx).is_err() {
-        ctx.log
-            .warn("Some Podman socket/linger options failed; review the warnings above");
-    }
+    podman_configure_socket_and_user(ctx)?;
     restart_podman_sockets(ctx, &scope, &rootless_users);
     if !ctx.dry_run {
         podman_compose_verify(ctx);
@@ -1528,6 +1520,68 @@ fn unit_present_for_uninstall(unit: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn disable_rootless_podman_socket_for_uninstall(ctx: &mut Ctx) {
+    let target = ctx.target_user().clone();
+    if target.is_root || target.name.is_empty() {
+        return;
+    }
+    let user = target.name;
+    if !user_exists(&user) {
+        ctx.log.debug(&format!(
+            "Target user {} does not exist; skipping rootless podman.socket cleanup",
+            user
+        ));
+        return;
+    }
+    if !ctx.is_systemd() {
+        ctx.log.warn(&format!(
+            "Could not disable rootless podman.socket for {}: systemd is not running",
+            user
+        ));
+        return;
+    }
+    if ctx.dry_run {
+        ctx.log.info(&format!(
+            "[dry-run] would disable rootless podman.socket + podman-restart.service for {}",
+            user
+        ));
+        return;
+    }
+
+    let desc = format!(
+        "Stop and disable rootless podman.socket + podman-restart.service for {}",
+        user
+    );
+    let mut disabled = ctx
+        .run_as_target_user(
+            &desc,
+            &[
+                "systemctl",
+                "--user",
+                "disable",
+                "--now",
+                "podman.socket",
+                "podman-restart.service",
+            ],
+        )
+        .is_ok();
+    if !disabled {
+        // Older Podman versions do not ship podman-restart.service.
+        disabled = ctx
+            .run_as_target_user(
+                &format!("Stop and disable rootless podman.socket for {}", user),
+                &["systemctl", "--user", "disable", "--now", "podman.socket"],
+            )
+            .is_ok();
+    }
+    if !disabled {
+        ctx.log.warn(&format!(
+            "Could not disable rootless podman.socket for {}; the user/session bus may be unavailable",
+            user
+        ));
+    }
+}
+
 pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
     crate::uninstall::apply_manifest_revert_with(ctx, "containers", &[]);
     for path in [
@@ -1547,14 +1601,21 @@ pub fn uninstall(ctx: &mut Ctx, purge_packages: bool) -> Result<()> {
     if compose_symlink {
         ctx.purge_file(DOCKER_COMPOSE_BIN);
     }
+    if ctx.is_systemd()
+        && unit_present_for_uninstall("podman.socket")
+        && ctx
+            .run_cmd(
+                "Stop and disable podman.socket",
+                &["systemctl", "disable", "--now", "podman.socket"],
+            )
+            .is_err()
+    {
+        ctx.log.warn("Could not disable system podman.socket");
+    }
+    disable_rootless_podman_socket_for_uninstall(ctx);
     if purge_packages {
         if ctx.is_systemd() {
-            for unit in [
-                "docker.service",
-                "docker.socket",
-                "podman.socket",
-                "podman.service",
-            ] {
+            for unit in ["docker.service", "docker.socket", "podman.service"] {
                 if unit_present_for_uninstall(unit) {
                     let _ = ctx.run_cmd(
                         &format!("Stop and disable {}", unit),
@@ -1624,6 +1685,19 @@ mod tests {
             "[\"/usr/libexec/docker/cli-plugins/docker-compose\", \"/usr/local/bin/docker-compose\", \"/usr/bin/docker-compose\"]"
         );
     }
+    #[test]
+    fn podman_docker_compat_dry_run_uses_native_package_without_shim_verification() {
+        let settings = Settings {
+            container_runtime: "podman".into(),
+            podman_docker_socket: "1".into(),
+            ..Settings::default()
+        };
+        let mut ctx = Ctx::new(settings, false, true, false);
+        ctx.dry_run = true;
+
+        podman_install_docker_compat(&mut ctx).expect("dry-run native podman-docker install");
+    }
+
     #[test]
     fn podman_registry_mirror_is_a_bare_host() {
         let text = podman_registries_conf("https://docker.arvancloud.ir/", false);

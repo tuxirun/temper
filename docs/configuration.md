@@ -484,11 +484,11 @@ are never deleted automatically.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TEMPER_PACKAGES` | `curl,wget,git,rsync,unzip,ca-certificates,gnupg,iproute2,zstd,htop,btop,ncdu,mtr,dnsutils,lsof,tcpdump,jq,tmux,nano,lsd,bash-completion` | Essentials list (mapped per distro; `btop` best-effort). A failed batch is retried package by package. The Setup `P` checklist edits this same comma-separated value; unknown/custom package names are preserved. The opt-in `Server & Feature Tools` group adds `wireguard-tools`, `certbot`, `fail2ban`, `tuned`, `smartmontools` and `gh`; `gh` is installed only from the official GitHub CLI repository (APT keyring/source or DNF `gh-cli.repo`, never a raw GitHub binary download), and `lsd` uses the native package when compatible or the existing SHA-256-verified release fallback. |
+| `TEMPER_PACKAGES` | `curl,wget,git,rsync,unzip,ca-certificates,gnupg,iproute2,zstd,htop,btop,ncdu,mtr,dnsutils,lsof,tcpdump,jq,tmux,nano,lsd,bash-completion` | Essentials list (mapped per distro; `btop` best-effort). A failed batch is retried package by package. The Setup `P` checklist edits this same comma-separated value; unknown/custom package names are preserved. Its mutually exclusive `lsd` and `lsd + default config` rows both save the real package name `lsd`; the latter also enables the shared config. The opt-in `Server & Feature Tools` group adds `wireguard-tools`, `certbot`, `fail2ban`, `tuned`, `smartmontools` and `gh`; `gh` is installed only from the official GitHub CLI repository (APT keyring/source or DNF `gh-cli.repo`, never a raw GitHub binary download), and `lsd` uses the native package when compatible or the existing SHA-256-verified release fallback. |
 | `TEMPER_INSTALL_LSD` | `0` | Legacy flag kept for old configs/presets (`1` still requests lsd); `lsd` is normally selected as a default item in the Packages checklist. |
-| `TEMPER_LSD_CUSTOM_CONFIG` | `1` | Deploy temper's default `config.yaml` and user symlinks when `lsd` is installed (`0` skips). |
+| `TEMPER_LSD_CUSTOM_CONFIG` | `1` | Deploy the universal `/etc/lsd/config.yaml` (mode `0644`) and matching `~/.config/lsd/config.yaml` symlinks for root, `/etc/skel` and the target user when `lsd` is installed, so bare `lsd` needs no alias. `0` skips both the config and symlinks. |
 | `TEMPER_LSD_VERSION` | `latest` | Legacy: `latest` or a pinned release tag for the verified GitHub fallback binary. |
-| `TEMPER_LSD_CONFIG_PATH` | `/etc/lsd/config.yaml` | Legacy: canonical lsd config path (also written to `/etc/xdg/lsd/config.yaml`). |
+| `TEMPER_LSD_CONFIG_PATH` | `/etc/lsd/config.yaml` | Legacy: optional additional config path; `/etc/lsd/config.yaml` remains canonical and the redundant `/etc/xdg/lsd/config.yaml` copy is no longer written. |
 | `TEMPER_INSTALL_ALIASES` | `1` | Deploy global aliases and zsh hook. |
 | `TEMPER_ALIASES_FILE` | `/etc/profile.d/aliases.sh` | Global aliases file. |
 | `TEMPER_BASH_COMPLETION` | `1` | Install `bash-completion` and deploy tab-completion for the temper CLI (`/etc/profile.d/99-temper-completion.sh`). |
@@ -620,7 +620,7 @@ ASCII `user: <name>`) or press `Ctrl+U` to open the Target User switcher.
 | `TEMPER_DOCKER_LIVE_RESTORE` | `true` | `daemon.json` `live-restore`. |
 | `TEMPER_DOCKER_USERLAND_PROXY` | `false` | `daemon.json` `userland-proxy`. |
 | `TEMPER_PODMAN_LINGER` | `1` | Enable `loginctl enable-linger` and user-level `podman.socket` for the target user. |
-| `TEMPER_PODMAN_DOCKER_SOCKET` | `1` | Install `podman-docker` and persist `/run/docker.sock`, plus per-user `DOCKER_HOST` profile script. |
+| `TEMPER_PODMAN_DOCKER_SOCKET` | `1` | Install the native `podman-docker` CLI shim and persist the rootful `/run/docker.sock` compatibility symlink without a `DOCKER_HOST` profile script. |
 | `TEMPER_PODMAN_UNPRIVILEGED_PORTS` | `1` | Allow rootless containers to bind ports >= 80 (`net.ipv4.ip_unprivileged_port_start=80`). |
 | `TEMPER_PODMAN_PASTA` | `auto` | `auto`/`yes`/`no`: set `[network] rootless_port_forwarder = "pasta"` when pasta is installed. |
 | `TEMPER_REGISTRY_MIRROR` | *(empty)* | Optional Docker Hub mirror host or URL. Podman gets the bare host, Docker gets an `https://` URL. |
@@ -628,10 +628,14 @@ ASCII `user: <name>`) or press `Ctrl+U` to open the Target User switcher.
 
 Podman installs `podman`, then the official `docker-compose-plugin` from
 Docker's official repository (never a downloaded Compose binary or
-`podman-compose`), then `podman-docker`, and symlinks
-`/usr/local/bin/docker-compose` to the installed plugin. SSH keys and every
-other user-scoped setting use the single global target user
-(`TEMPER_TARGET_USER`); there is no per-module key target override.
+`podman-compose`), and symlinks `/usr/local/bin/docker-compose` to the installed
+plugin. With `TEMPER_PODMAN_DOCKER_SOCKET=1`, the native `podman-docker` package
+is required and its `docker` CLI shim is verified before
+`/etc/containers/nodocker` is written. A tmpfiles rule persists
+`/run/docker.sock -> /run/podman/podman.sock` for rootful Docker API clients;
+there is no global `DOCKER_HOST` profile script. SSH keys and every other
+user-scoped setting use the single global target user (`TEMPER_TARGET_USER`);
+there is no per-module key target override.
 
 Rootless Podman users are discovered across the target user, the login
 hint/`SUDO_USER` and passwd accounts. `Stacks`, `Containers` and `Images`

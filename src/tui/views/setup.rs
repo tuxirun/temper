@@ -247,13 +247,17 @@ fn render_modules(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn packages_summary_spans(app: &App) -> Vec<Span<'static>> {
-    let selected = crate::pkglist::parse_selected(&app.settings.packages);
+    let selected =
+        crate::pkglist::normalize_selected(&crate::pkglist::parse_selected(&app.settings.packages));
     let all = crate::pkglist::all_items();
     let mut installed = 0usize;
     let mut missing = 0usize;
     let mut custom = 0usize;
     for name in &selected {
-        match all.iter().find(|item| item.name == name) {
+        match all
+            .iter()
+            .find(|item| item.name != crate::pkglist::LSD_WITH_CONFIG && item.name == name)
+        {
             Some(item) => {
                 if crate::pkglist::item_installed(item) {
                     installed += 1;
